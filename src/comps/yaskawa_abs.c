@@ -65,6 +65,11 @@ HAL_PIN(req1);     // bench: its second data byte (255)
 HAL_PIN(req2);     // bench: its third data byte (255)
 HAL_PIN(req3);     // bench: its fourth data byte (255)
 HAL_PIN(req_crc);  // bench: > 0: a CRC-16 after the data bytes (0)
+// us: the request starts this much later in the rt cycle (TIM8's first period
+// longer: no CPU, no DMA traffic): the reply away from other bus traffic at a
+// fixed time (smart-serial's TX DMA on the same controller as the capture,
+// 2026-12-01). 0..60
+HAL_PIN(tx_delay);
 
 #define YAB_RXN 600
 #define YAB_TXN 128
@@ -81,6 +86,7 @@ struct yaskawa_abs_ctx_t {
   volatile int started;  // the turnaround interrupt started a capture
   volatile int dump_want, dump_ready;
   uint32_t req_key;  // the request txbuf holds
+  int pre;           // TIM8 ticks before the first chip (tx_delay), 0: none
   int dres, dn;
   uint16_t dedges[YAB_RXN];
   uint8_t dbytes[YAB_BYTES];
@@ -164,7 +170,11 @@ static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
 
 // the request out by DMA (~14 us); rt decodes meanwhile
 static void transmit(struct yaskawa_abs_ctx_t *ctx) {
-  FB0_Z_PORT->BSRRH = FB0_Z_PIN;  // low, as the request starts (chip 0)
+  if(ctx->pre) {
+    FB0_Z_PORT->BSRRL = FB0_Z_PIN;  // high: the idle chips first (tx_delay)
+  } else {
+    FB0_Z_PORT->BSRRH = FB0_Z_PIN;  // low, as the request starts (chip 0)
+  }
   zpin_output();
   FB0_Z_TXEN_PORT->BSRRL = FB0_Z_TXEN_PIN;
 
@@ -198,10 +208,24 @@ static void transmit(struct yaskawa_abs_ctx_t *ctx) {
   DMA2_Stream1->NDTR = ctx->txn;
   DMA2_Stream1->FCR  = 0;
   TIM8->CR1 = 0;
+  if(ctx->pre) {
+    // the first update (the first chip's DMA request) after pre ticks, then a chip
+    // every 21: ARR preloaded. No DMA traffic meanwhile (idle chips through the
+    // DMA kept DMA2 busy and starved smart-serial's RX DMA: CMD_ERROR, 2026-12-01)
+    TIM8->DIER = 0;
+    TIM8->ARR  = (uint32_t)ctx->pre;
+    TIM8->EGR  = TIM_EGR_UG;  // load it now, no DMA request (UDE off)
+    TIM8->CR1  = TIM_CR1_ARPE;
+    TIM8->ARR  = 20;          // from the first update on
+    TIM8->SR   = 0;
+    TIM8->DIER = TIM_DIER_UDE;
+  } else {
+    TIM8->ARR = 20;
+  }
   TIM8->CNT = 0;
   TIM8->SR  = 0;
   DMA2_Stream1->CR |= DMA_SxCR_EN;
-  TIM8->CR1 = TIM_CR1_CEN;
+  TIM8->CR1 |= TIM_CR1_CEN;
 }
 
 // the request is out: the line turned around, the capture started
@@ -301,6 +325,8 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   FB0_ENC_TIM->CCER = 0;
   ctx->started      = 0;
   // another request asked for: txbuf anew (the last request is long out)
+  // TIM8 ticks (168 MHz) before the first chip: 0, or 1..60 us
+  int pre      = PIN(tx_delay) > 0.0f ? CLAMP((int)(PIN(tx_delay) * 168.0f + 0.5f), 21, 60 * 168) : 0;
   int rn       = CLAMP((int)PIN(req_n), 1, 4);
   uint8_t rq[4] = {(uint8_t)PIN(req0), (uint8_t)PIN(req1), (uint8_t)PIN(req2), (uint8_t)PIN(req3)};
   uint32_t key  = ((uint32_t)rq[0] << 24 | (uint32_t)rq[1] << 16 | (uint32_t)rq[2] << 8 | rq[3]) ^
@@ -316,6 +342,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
     }
     ctx->req_key = key;
   }
+  ctx->pre = pre;
   // the next request out now, into the other buffer; decoding meanwhile
   if(PIN(enable) > 0.0f) {
     ctx->sel = k ^ 1;

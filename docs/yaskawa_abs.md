@@ -128,6 +128,20 @@ no other command and no alarm register (brdmot `yaskawa.md`). Other requests: pi
   servoterm-cli/setup/su_feedback.c). Home the machine after every
   power-up. The position within the turn and the battery alarms work.
 
+**tx_delay (smart-serial):** under LinuxCNC the smart-serial port shares the
+DMA controllers with the encoder: its TX (UART4) is on DMA1 like the
+reply's capture, its RX (USART1) on DMA2 like the request's chips. The rt
+loop runs in step with the smart-serial packets, so their transfers land at
+fixed points: a late capture loses an edge (put back by the decoder), a
+late request chip leaves the encoder silent. `yaskawa_abs0.tx_delay` (us,
+the template sets 42) starts the request later in the cycle, by a longer
+first TIM8 period (no CPU, no DMA traffic: idle chips through the DMA starved
+smart-serial's RX and gave CMD_ERROR). Swept on the SGMAH bench (2 soak
+cycles, ~393000 frames each, brdmot tools/bench/yab_delaysweep.sh):
+0 us 20 bad, 5-30 us 93-33654 bad (mostly no reply), 35 us 2, 40 and 45 us
+0, 50 us 1, 55 us 1790 (the reply too late for the next cycle). The window
+depends on the smart-serial timing: sweep again on another setup.
+
 **encmon:** like `fanuc_tw`'s, the position is a cycle older than a
 resolver's. The setup wizard sets `encmon0.delay` to 0.00032, as for
 `fanuc_tw`. Swept on the SGMAH (2026-11-18, 200 rad/s, 600 rad/s

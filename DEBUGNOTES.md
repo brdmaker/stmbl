@@ -63,8 +63,15 @@ Entry format:
   test host/tests/test_yaskawa_abs.c "an edge lost to a late capture":
   1237 of 2012 decoded before, all after). Soak: 0.48 % -> 0.018 %.
   Left: frames corrupt without a duplicate (the Python decoder fails on
-  them too), ~1 in 5000 under LinuxCNC; cause open (two edges lost, or a
-  spurious pair?).
+  them too), ~1 in 5000 under LinuxCNC.
+  2026-12-01: the rest is timing. Smart-serial's TX (UART4) is on DMA1
+  with the capture, its RX (USART1) on DMA2 with the request's chips; the
+  rt loop runs in step with its packets. yaskawa_abs0.tx_delay (a longer
+  first TIM8 period) moves the request: 35-50 us is clean (40 and 45 us:
+  0 of ~393000 frames), the template sets 42 (docs/yaskawa_abs.md has the
+  sweep). Idle chips through the DMA first gave CMD_ERROR (DMA2 starved),
+  and rebuilding them in rt gave RT_TOO_LONG. No host test (bus timing):
+  the bench sweep, brdmot tools/bench/yab_delaysweep.sh.
 
 ## 2026-11-24  --load into a new drive: "no ack for line 1": showconf held back a last line without a newline
 - Area:    `src/config.c` / `host/drive.c` (showconf), `shared/confident.h`, `conf/festo.txt`

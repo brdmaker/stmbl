@@ -1,5 +1,7 @@
 load yaskawa_abs
 yaskawa_abs0.rt_prio = 1
+# away from sserial's DMA (docs/yaskawa_abs.md)
+yaskawa_abs0.tx_delay = 42
 fb_switch0.mot_pos = yaskawa_abs0.pos
 fb_switch0.mot_abs_pos = yaskawa_abs0.abs_pos
 fb_switch0.mot_state = yaskawa_abs0.state
