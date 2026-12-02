@@ -1,0 +1,22 @@
+# The bus undervoltage trip: fault0.min_dc_volt linked to conf0.low_dc_volt
+# (default 10 V). The templates linked a pin that doesn't exist
+# (conf0.min_dc_volt), so the trip was fault0's own 20 V and
+# conf0.low_dc_volt did nothing (DEBUGNOTES 2026-12-02). A bus at 15 V must
+# not trip, one at 8 V must: HV_VOLT_ERROR (11).
+@args --drive ../hwtest/burnin/ECMA-C30604FS/stmbl.conf
+@reject not found: conf0.min_dc_volt
+fault0.cmd_error = 0
+hv0.sim_supply = 0
+hv0.sim_udc = 200
+run 0.5
+fault0.min_dc_volt
+hv0.sim_udc = 15
+run 0.3
+fault0.fault
+hv0.sim_udc = 8
+run 0.3
+fault0.fault
+hv0.sim_udc = 200
+@expect fault0.min_dc_volt ~ 10 0.01
+@expect fault0.fault[1] == 0
+@expect fault0.fault[2] == 11

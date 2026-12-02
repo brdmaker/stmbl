@@ -208,7 +208,7 @@ static void nrt_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   ctx->state         = DISABLED;
   ctx->fault         = NO_ERROR;
   PIN(last_fault)    = NO_ERROR;
-  PIN(min_dc_volt)   = 20.0;
+  PIN(min_dc_volt)   = 10.0;  // conf0.low_dc_volt (10) when linked by a template
   PIN(start_dc_volt) = 0.0;  // off: low-voltage drives (24 V steppers) run on a small bus; set 250 for a 230 V system
   PIN(start_time)    = 0.2;
   ctx->bus_timer     = 0.0;

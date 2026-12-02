@@ -55,7 +55,7 @@ HAL_PIN(max_dc_volt); // upper dc link overvoltage limit [V]
 HAL_PIN(max_hv_temp); // upper driver overtemperature limit [°C]
 HAL_PIN(max_pos_error); // max position error [rad], 0 = disabled
 HAL_PIN(high_dc_volt); // lower dc link overvoltage limit [V]
-HAL_PIN(low_dc_volt); // dc link undervoltage limit [V]
+HAL_PIN(low_dc_volt); // dc link undervoltage limit [V]: HV_VOLT_ERROR below it (default 10; fault0.min_dc_volt)
 HAL_PIN(high_hv_temp); // lower driver overtemperature limit [°C]
 HAL_PIN(fan_hv_temp); // driver fan threshold [°C]
 HAL_PIN(fan_mot_temp); // motor fan threshold [°C]

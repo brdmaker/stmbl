@@ -46,10 +46,16 @@ Entry format:
 
 ## 2026-12-02  fault0.min_dc_volt links conf0.min_dc_volt, which doesn't exist (conf0.low_dc_volt is dead)
 - Area:    `conf/template/pid.txt`, `mpid.txt`, `uf.txt`, `acvf.txt` (`fault0.min_dc_volt = conf0.min_dc_volt`); `src/comps/conf.c` (`low_dc_volt`, default 24 in conf.txt)
-- Status:  Open
+- Status:  Fixed
 - Symptom: boot prints `not found: conf0.min_dc_volt` (and `fault0.max_vel_error`, `fault0.vel_error`: pins fault.c doesn't have); the undervoltage trip is fault0's own default 20 V whatever conf0.low_dc_volt says (faults `mains_loss`: HV_VOLT_ERROR at 20 V).
 - Cause:   the template names a conf pin that was never there.
-- Fix:     not changed: linking conf0.low_dc_volt (default 24) would trip every 24 V-bus drive (steppers); needs a decision on the default first (e.g. low_dc_volt 20, or per template). Then a host test that boots each template without `not found`.
+- Fix:     2026-12-02: the templates (pid, mpid, uf, acvf) link
+  fault0.min_dc_volt = conf0.low_dc_volt, default 10 V (conf.txt; fault0's own
+  default 10 too): enabled, and low enough for 24 V-bus drives. The dead
+  fault0.max_vel_error / fault0.vel_error links are gone (fault0 has no
+  velocity-error check). Test: host/tests/drive_undervolt.test (15 V no
+  trip, 8 V HV_VOLT_ERROR; 2/5 before the fix: the limit read 20 V and 15 V
+  tripped). Other dead links remain (conf0.l_ratio; mpid's pos_p/vel_p/vel_i).
 
 ## 2026-11-25  yaskawa_abs: 10-18 % frame errors only while enabled: a bad encoder cable (PWM noise)
 - Area:    hardware (encoder cable), `src/comps/yaskawa_abs.c` (fault 2 after max_err bad frames)

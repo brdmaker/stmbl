@@ -53,7 +53,7 @@
 | `max_hv_temp` | upper driver overtemperature limit [°C] |
 | `max_pos_error` | max position error [rad], 0 = disabled |
 | `high_dc_volt` | lower dc link overvoltage limit [V] |
-| `low_dc_volt` | dc link undervoltage limit [V] |
+| `low_dc_volt` | dc link undervoltage limit [V]: HV_VOLT_ERROR below it (default 10; fault0.min_dc_volt) |
 | `high_hv_temp` | lower driver overtemperature limit [°C] |
 | `fan_hv_temp` | driver fan threshold [°C] |
 | `fan_mot_temp` | motor fan threshold [°C] |
