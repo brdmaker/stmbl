@@ -16,6 +16,27 @@ Entry format:
 
 ---
 
+## 2026-12-02  faults phase on the bench: 3 of 6 fail where the simulator passes
+- Area:    `src/comps/hv.c` (rx), hm2 smart-serial restart / `linrev`, `hwtest/burnin/stmbl.hal` (E-stop chain); `hwtest/suite` faults
+- Status:  Open
+- Symptom: `run_hwtest.sh hw --phase-only faults` on drive 206E35A05631 (SGMAH): mot_fb, ferror, encmon pass (stops in 18-19 ms, 0.1-0.2 mm at 600 rpm); hv_timeout, cmd_link, estop fail. All 8 pass on the sim. Run: hwtest/suite/runs/hw-20261202-145144.
+- Cause:   Each where the sim substitutes its own model:
+  (1) hv_timeout: hv0 re-arms its RX DMA only when it sends; during drop_link
+  the buffer keeps the last valid reply, which passes the CRC every tick and
+  resets ctx->timeout: no HV_TIMEOUT, and the F4 reads the F3's old fault and
+  values as fresh. The sim's hv0 (host/hw/hv.c) is a model, not this code.
+  (2) cmd_link: the drive behaves as on the sim (CMD_ERROR, disabled, last_fault
+  1); on the bench, when the Mesa port restarts, LinuxCNC's position jumped
+  past +1000 mm (soft limit), so LinuxCNC tripped on ferror, not the amp
+  fault. Not yet known: hm2 re-basing the position, or linrev's turn count
+  cleared (index_clear) on the restart. stmbl_sim doesn't model the restart.
+  (3) estop: the bench chain goes through estop_latch (watchdog fault-in), the
+  sim's has none; right after the software E-stop LinuxCNC wasn't in
+  STATE_ESTOP (the chain, or the check reads too early). Machine off 0.16 s.
+- Fix:     Open. (1) parse each reply once (host test of the logic, as
+  shared/hv_link.h); (2) a bench test: port stop/start logging LinuxCNC's
+  position and linrev0's rev; (3) check the chain and the test's timing.
+
 ## 2026-12-02  hwtest ebrake assumed enc_fb0: wrong on the yaskawa_abs bench
 - Area:    `hwtest/suite/hwtest.py` (ebrake_case)
 - Status:  Fixed
