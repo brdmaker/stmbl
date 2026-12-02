@@ -12,6 +12,7 @@ cd hwtest/suite
 ./run_hwtest.sh sim                   # the simulated drive
 ./run_hwtest.sh hw --phase-only drive # only the drive phase (no motion)
 ./run_hwtest.sh hw --only swing,motion  # tests whose name contains these
+./run_hwtest.sh sim --phase-only faults # deliberate faults while moving (below)
 ```
 
 **On `hw` the motor moves** (X ±300 mm at up to 500 mm/s, the
@@ -72,12 +73,13 @@ smart-serial console is the pty `<run>/drive-con`.
 | rt load | `HAL_OK2` under LinuxCNC; rt / frt maxima recorded; FAIL above `--rt-fail` (97%) |
 | end | machine off disables the drive; no reboot during the phase, no crash record, config unchanged |
 
-**ebrake** (hw, only with `--phase-only ebrake`; **the axis moves at up to
-300 mm/s and is stopped on purpose**): emergency braking
+**ebrake** (hw and sim, only with `--phase-only ebrake`; **the axis moves at
+up to 300 mm/s and is stopped on purpose**): emergency braking
 (`docs/emergency_stop.md`). For each speed in `EBRAKE_SPEEDS` (50,150,300
 mm/s) and each cause in `EBRAKE_KINDS` (off, link, fb, f3): a G1 move from
 X-250, the cause fired at speed past X-100, the stop captured by the
-drive's scope (the encoder's own angle, q current, DC bus, `fault0.stop`).
+drive's scope (the motor feedback's own angle `fb_switch0.mot_fb_no_offset`,
+on the sim `hv0.sim_pos`; q current, DC bus, `fault0.stop`).
 
 ```sh
 ./run_hwtest.sh hw --phase-only ebrake
@@ -88,13 +90,61 @@ EBRAKE_SPEEDS=50 EBRAKE_KINDS=off,fb ./run_hwtest.sh hw --phase-only ebrake
 |---|---|---|
 | off | LinuxCNC machine off | stop mode 1 (quick stop) |
 | link | `<board>.sserial.port-0.run = 0` for 2 s | stop mode 1 |
-| fb | `fault0.mot_fb_error = 1`, relinked to `enc_fb0.error` after | stop mode 2 (dynamic brake) |
+| fb | `fault0.mot_fb_error = 1`, relinked to what it was linked to after (`enc_fb0.error`, `yaskawa_abs0.error`, ...) | stop mode 2 (dynamic brake) |
 | f3 | `hv0.drop_link = 1.5` (the F4 sends the F3 nothing; the F3 brakes on its own) | stopped |
 
 Every case: at speed at the trigger (70 % or more), standing still within
 the capture, peak current at most 1.3 × `--ebrake-max-cur` (10 A), the bus
 below `--ebrake-max-dc` (380 V); then machine on, homed, a move, no crash
 record. Distances and times go to the summary.
+
+**faults** (hw and sim, only with `--phase-only faults`; **the axis moves
+and is faulted on purpose**): a fault while moving, end to end. Each case:
+a G1 move from X-250 towards X250 (`--fault-speed`, default sim 300 mm/s,
+hw 100 mm/s = 600 rpm on the 10 mm/rev burn-in axis), the cause injected at
+cruise past X-100 (through a console opened ahead: servoterm-cli takes 1-2 s
+to start on the Pi), the drive's scope capturing the stop (angle,
+`hv0.iq_fb`, `hv0.dc_volt`, `fault0.stop`, `fault0.state`). Checked in
+every case:
+
+- the fault code: `fault0.last_fault` (names from `shared/common.h`);
+- the stop: at speed at the trigger, standing still within the capture
+  (~0.7 s), never faster than at the trigger (no runaway), the stop mode the
+  config asks for (`fault0.cmd_stop`, `fb_stop`, `err_stop`, `en_stop`; an
+  HV fault: 0), peak current ≤ 1.3 × `conf0.max_ac_cur`, the bus below
+  `conf0.max_dc_volt`;
+- LinuxCNC off within 3 s, with the message the cause gives;
+- the cause still there: LinuxCNC asks for machine on and the drive must not
+  enable (a scope armed on `fault0.en_pid` must not trigger) and must report
+  the fault again; for a cause that only acts in motion, the next move must
+  trip again;
+- the cause cleared: machine on, homed, moves both ways, no fault (hw: no
+  crash record).
+
+```sh
+./run_hwtest.sh sim --phase-only faults                    # all 8, about 4 min
+./run_hwtest.sh sim --phase-only faults --only estop,mot_fb
+# the hw cases as hw runs them (hw injections, hw speed), on the sim:
+FAULTS_INJECT=hw ./run_hwtest.sh sim --phase-only faults --fault-speed 100 \
+    --only mot_fb,hv_timeout,ferror,encmon,cmd_link,estop
+./run_hwtest.sh hw --phase-only faults --only mot_fb,hv_timeout,ferror,encmon,cmd_link,estop
+```
+
+| Case | Injected | Expected | Runs on |
+|---|---|---|---|
+| `mot_fb` | sim: `enc_fb0.sim_fail = 1` (a broken cable: position frozen); hw: `fault0.mot_fb_error = 1`, its link put back after | MOT_FB_ERROR, stop `fb_stop` (2: dynamic brake), no enable while it persists | sim, hw |
+| `hv_timeout` | `hv0.drop_link = 1.5` (the F4 sends the F3 nothing); 4 s more at rest for the persist check | HV_TIMEOUT_ERROR, fault0 stop 0 (the F3 brakes on its own: `brake_on_loss`), no enable during a drop | sim, hw |
+| `ferror` | `fault0.max_pos_error = 0.3` rad (below LinuxCNC's FERROR); sim: the axis runs into hard stops near X0 (`hv0.sim_min_pos` / `sim_max_pos`); hw: `pid0.max_torque = 0` at cruise (an overloaded axis) | POS_ERROR, stop `err_stop` (2), the next move trips again | sim, hw |
+| `encmon` | `fb_switch0.mot_offset` + 40° electrical (a wrong commutation offset; under 90°: no runaway) | FB_MON_ERROR (encoder monitor), stop `fb_stop`, the next move trips again; skipped without `encmon0` (the sim run links it) | sim, hw |
+| `cmd_link` | `<board>.sserial.port-0.run = 0` (hm2's pin; the sim has `stmbl-sim.0.sserial.port-0.run`) | CMD_ERROR, quick stop (`cmd_stop` 1); LinuxCNC: following error. Link down: machine on doesn't enable the drive; link back with LinuxCNC on: the drive stays off and reports the fault (no restart by itself) | sim, hw |
+| `estop` | LinuxCNC E-stop | no fault, quick stop (`en_stop` 1); machine on refused in E-stop, the drive never enabled (needs `motion.enable` from the E-stop: DEBUGNOTES 2026-12-02) | sim, hw |
+| `bus_ov` | no brake chopper (`hv0.sim_chop_r = 0`), 20 × the motor's inertia (model and `conf0.j_sys`), machine off at 500 mm/s | no fault: the bus clamps just under `max_dc_volt` (current scaled down from `high_dc_volt`), the F3's 410 V not reached; the axis is hardly braked (coasts ~340 mm) | sim |
+| `mains_loss` | `hv0.sim_mains = 0` at cruise | the move ends normally on the caps' energy; HV_VOLT_ERROR once the bus is below `fault0.min_dc_volt` (20 V); no enable without mains | sim |
+
+On hw the cases need the burn-in machine (`hwtest/burnin`) and a motor that
+is safe to move uncoupled; the speeds stay at `--fault-speed` (the retrip
+moves at 50 / 100 mm/s). The sim run links the encoder monitor (`link
+encmon`, with the simulated motor's model) in its copy of the config.
 
 **post** (hw): after LinuxCNC has exited, a USB `--dump` must take no
 longer than 1.5 × the one before LinuxCNC. The smart-serial link has timed
@@ -115,10 +165,10 @@ answer (and the other way round). The tests keep to that.
 |---|---|
 | `summary.md` | PASS / FAIL, every test with time and detail, measurements (rt, following error, dump times, power, enable swing, …) |
 | `results.tap` | TAP |
-| `results-drive.json`, `results-lcnc.json`, `results-post.json` | per phase, machine-readable |
+| `results-drive.json`, `results-lcnc.json`, `results-post.json` (`-ebrake`, `-faults`) | per phase, machine-readable |
 | `hwtest.log` | every console command and answer, with time |
 | `diag.txt` | drive state at a failure |
-| `*.conf`, `*.csv` | dumps and captures |
+| `*.conf`, `*.csv` | dumps and captures (`fault-<case>.csv`; `enable-watch-*.csv` when the drive enabled where it must not) |
 
 For hours of motion use `hwtest/soak`; for a board-level test of a
 feedback port (no motor) `hwtest/fbtest`.

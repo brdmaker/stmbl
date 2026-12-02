@@ -16,6 +16,7 @@ typedef struct {
   uint8_t enable;
   uint8_t index_enable;
   uint16_t con_cmd;  // the console field to the drive (shared/sscon.h)
+  uint8_t no_link;   // 1: no packets either way (a pulled cable, hm2's port run = 0); 0 (the default): run
   // drive -> LinuxCNC
   float pos_fb;
   float vel_fb;

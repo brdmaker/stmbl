@@ -75,6 +75,7 @@ The simulated drive's HAL pins, for halshow or halscope:
 | `stmbl-sim.0.enable` | in | drive enable |
 | `stmbl-sim.0.fault` | out | drive fault |
 | `stmbl-sim.0.index_enable` | io | index homing handshake (not wired in this config; `can.hal` homes on the index over CAN) |
+| `stmbl-sim.0.sserial.port-0.run` | in | 1 (default): packets; 0: none either way, as a pulled cable (hm2's `<board>.sserial.port-0.run`; the drive runs on and times out: CMD error) |
 | `stmbl-sim.0.out-00..03` | in | drive outputs `sserial0.out0..3` (`out-03` is the brake release) |
 | `stmbl-sim.0.in-00..03` | out | drive inputs |
 | `stmbl-sim.0.scale` | in | `sserial0.scale` (this config overrides it with `linrev0.scale = 10`) |

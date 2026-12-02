@@ -5,7 +5,7 @@
 #                                           LinuxCNC on hwtest/burnin + hm2
 #   run_hwtest.sh sim [hwtest.py options]   the simulated drive: stmbl_host
 #                                           --pty, then LinuxCNC + stmbl_sim
-#   --phase-only drive|lcnc                 run one phase
+#   --phase-only drive|lcnc|ebrake|faults   run one phase (ebrake, faults: only this way)
 #
 # Options for hwtest.py: --only NAMES, --dc-volt V, --dumps N, ... (see
 # hwtest.py --help). Results: hwtest/suite/runs/<target>-<time>/summary.md.
@@ -14,7 +14,7 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-TARGET=${1:?usage: run_hwtest.sh hw|sim [--phase-only drive|lcnc|ebrake] [options]}
+TARGET=${1:?usage: run_hwtest.sh hw|sim [--phase-only drive|lcnc|ebrake|faults] [options]}
 shift
 PHASES="drive lcnc"
 if [ "$1" = --phase-only ]; then PHASES=$2; shift 2; fi
@@ -66,6 +66,7 @@ fi
 LPHASE=
 [[ " $PHASES " == *" lcnc "* ]] && LPHASE=lcnc
 [[ " $PHASES " == *" ebrake "* ]] && LPHASE=ebrake  # deliberate stops: only on its own
+[[ " $PHASES " == *" faults "* ]] && LPHASE=faults  # deliberate faults: only on its own
 if [ -n "$LPHASE" ]; then
   echo "== LinuxCNC phase ($LPHASE)"
   mkdir -p "$RUN/lcnc"
@@ -92,6 +93,14 @@ EOS
   if [ "$TARGET" = sim ]; then
     sed -i "s|^HALFILE = stmbl_sim.hal|HALFILE = stmbl_sim.hal\nHALFILE = console.hal|; s|^TTY *=.*|TTY = $USB|" "$INI"
     [ -f "$RUN/sim-drive.conf" ] && cp "$RUN/sim-drive.conf" "$RUN/lcnc/sim.conf"
+    if [ "$LPHASE" = faults ]; then
+      # the encoder monitor, as the bench drive has it (conf/template/encmon.txt);
+      # the simulated F3 reports in hv0.pos's frame (host/tests/inc/encmon_enable.txt).
+      # Its model is the simulated motor's: sim.txt's L is not conf0.l (4.7x), and
+      # at high current the w L iq term alone trips it (DEBUGNOTES 2026-12-02)
+      printf 'link encmon\n' >> "$RUN/lcnc/sim.conf"
+      printf 'encmon0.delay = 0\nencmon0.l = hv0.sim_l\nencmon0.r = hv0.sim_r\n' >> "$RUN/lcnc/sim.txt"
+    fi
   else
     cp "$HERE/hw_console.hal" "$RUN/lcnc/"
     sed -i "s|^HALFILE = stmbl.hal|HALFILE = stmbl.hal\nHALFILE = hw_console.hal|" "$INI"

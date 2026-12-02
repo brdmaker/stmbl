@@ -1142,6 +1142,59 @@ EBRAKE = {  # kind: (what, trigger pin, edge 0 rising / 1 falling, level, stop m
 }
 
 
+def angle_pin(ctx):
+    """The rotor's angle (-pi..pi) for a capture, kept whatever the drive's
+    state: on the sim the motor model's own (hv0.sim_pos: right even with
+    the feedback broken), on the drive the motor feedback's raw angle
+    (fb_switch0.mot_fb_no_offset: any feedback comp, enc_fb0 or
+    yaskawa_abs0; vel1 stops with the feedback; on the sim too with
+    FAULTS_INJECT=hw)."""
+    if ctx.a.target == "sim" and os.environ.get("FAULTS_INJECT") != "hw":
+        return "hv0.sim_pos"
+    return "fb_switch0.mot_fb_no_offset"
+
+
+def link_source(ctx, pin):
+    """What a drive pin is linked to (`pin <= src = v`), or its value."""
+    rc, out = ctx.cli(ctx.a.usb, "-c", pin, quiet=0.2)
+    m = re.search(r"%s <= (\S+) =" % re.escape(pin), out)
+    if m:
+        return m.group(1)
+    m = re.search(r"%s = (-?[0-9.]+)" % re.escape(pin), out)
+    return m.group(1) if m else None
+
+
+def stop_capture(ctx, csv, extra=()):
+    """Read a stop capture: ch0 the angle, ch1 hv0.iq_fb, ch2 hv0.dc_volt,
+    ch3 fault0.stop (then extra channels). Returns a dict: the speed w0 just
+    before the trigger [rad/s], stop_t [s] after it (speed below 2 rad/s and
+    staying there; None: still turning), dist [rad], wmax after the
+    trigger, the peak current ipk, the bus peak upk, the stop modes seen,
+    and the rows."""
+    rows = [r.split(",") for r in open(csv).read().split()]
+    d = [[float(x) for x in r] for r in rows[1:]]
+    t = [r[0] for r in d]
+    ang = [d[0][1]]  # unwrapped
+    for r in d[1:]:
+        ang.append(ang[-1] + math.remainder(r[1] - ang[-1], 2.0 * math.pi))
+    w = [0.0] + [(ang[i] - ang[i - 1]) / (t[i] - t[i - 1]) for i in range(1, len(t))]
+    w = [sum(w[max(1, i - 2):i + 3]) / len(w[max(1, i - 2):i + 3]) if i else 0.0 for i in range(len(w))]  # 5 samples
+    i0 = next(i for i in range(len(t)) if t[i] >= 0.0)
+    w0 = abs(sum(w[max(1, i0 - 10):i0]) / max(1, len(w[max(1, i0 - 10):i0])))
+    dist, stop_t = 0.0, None
+    for i in range(i0 + 1, len(t)):
+        if abs(w[i]) < 2.0 and all(abs(x) < 2.0 for x in w[i:i + 20]):
+            stop_t = t[i]
+            dist = ang[i] - ang[i0]
+            break
+    if stop_t is None:
+        dist = ang[-1] - ang[i0]
+    return {"w0": w0, "stop_t": stop_t, "dist": dist, "wmax": max(abs(x) for x in w[i0:]),
+            "ipk": max(abs(r[2]) for r in d[i0:]), "upk": max(r[3] for r in d[i0:]),
+            "modes": sorted(set(int(round(r[4])) for r in d[i0:])), "rows": d, "i0": i0,
+            "ext": {n: [r[5 + k] for r in d] for k, n in enumerate(extra)}}
+
+
 def ebrake_case(ctx, kind, v):
     what, trig, edge, level, mode = EBRAKE[kind]
     a = ctx.a
@@ -1150,18 +1203,22 @@ def ebrake_case(ctx, kind, v):
     need(L.mdi("G0 X-250", 30), "rapid to X-250")
     time.sleep(0.5)
     csv = os.path.join(ctx.dir, "ebrake-%s-%g.csv" % (kind, v))
+    fb_src = link_source(ctx, "fault0.mot_fb_error") if kind == "fb" else None
     # 4 channels x 1024 samples, every 3rd rt period: 0.61 s, 10 % before
-    rc, out = ctx.cli(a.usb, "-c", "scope0.nch = 4", "-c", "scope0.ch0 = enc_fb0.pos", "-c", "scope0.ch1 = hv0.iq_fb",
+    rc, out = ctx.cli(a.usb, "-c", "scope0.nch = 4", "-c", "scope0.ch0 = %s" % angle_pin(ctx), "-c", "scope0.ch1 = hv0.iq_fb",
                       "-c", "scope0.ch2 = hv0.dc_volt", "-c", "scope0.ch3 = fault0.stop", "-c", "scope0.div = 3",
                       "-c", "scope0.trig = %s" % trig, "-c", "scope0.edge = %d" % edge,
                       "-c", "scope0.level = %g" % level, "-c", "scope0.pre = 0.1", "-c", "scope0.mode = 0",
                       "-c", "scopearm", "-c", "scopestat")
     need("armed" in out, "scope not armed: %s" % out[-200:])
+    fast = FastConsole(ctx) if kind in ("fb", "f3") else None
     L.c.mode(L.lc.MODE_MDI)
     L.c.wait_complete()
     L.c.mdi("G1 X250 F%d" % int(v * 60))
     # fire at cruise, past X-100 (stopping takes millimetres; 350 mm left)
     fired = L.wait(lambda s: s.joint[0]["velocity"] > 0.97 * v and s.position[0] > -100, 20, 0.001)
+    if not fired and fast:
+        fast.close()
     need(fired, "never at %g mm/s past X-100" % v)
     x0 = L.poll().position[0]
     if kind == "off":
@@ -1169,9 +1226,11 @@ def ebrake_case(ctx, kind, v):
     elif kind == "link":  # no more packets, as a pulled cable; LinuxCNC runs on
         subprocess.run(["halcmd", "setp", board + ".sserial.port-0.run", "0"], timeout=10)
     elif kind == "fb":
-        ctx.cli(a.usb, "-c", "fault0.mot_fb_error = 1", quiet=0.2)
+        fast.send("fault0.mot_fb_error = 1")
     elif kind == "f3":
-        ctx.cli(a.usb, "-c", "hv0.drop_link = 1.5", quiet=0.2)
+        fast.send("hv0.drop_link = 1.5")
+    if fast:
+        fast.close()
     st = L.poll().task_state
     p = ctx.pins(a.usb, "fault0.state", "fault0.fault", "fault0.en", "fault0.stop", "fault0.stop_timer",
                  "scope0.state", "vel1.vel", quiet=0.2)
@@ -1182,32 +1241,13 @@ def ebrake_case(ctx, kind, v):
         subprocess.run(["halcmd", "setp", board + ".sserial.port-0.run", "1"], timeout=10)
         time.sleep(2.0)
     if kind == "fb":
-        ctx.cli(a.usb, "-c", "fault0.mot_fb_error = enc_fb0.error", quiet=0.2)
+        # back to what it was linked to (enc_fb0.error, yaskawa_abs0.error, ...)
+        ctx.cli(a.usb, "-c", "fault0.mot_fb_error = %s" % fb_src, quiet=0.2)
     rc, out = ctx.cli(a.usb, "--capture", csv, "--no-arm", "--capture-timeout", "20", timeout=120)
     need(rc == 0 and os.path.exists(csv), "capture: %s" % out[-300:])
-    rows = [r.split(",") for r in open(csv).read().split()]
-    d = [[float(x) for x in r] for r in rows[1:]]
-    t = [r[0] for r in d]
-    # the encoder's own angle (enc_fb0.pos, -pi..pi), unwrapped: it keeps
-    # counting whatever the drive's state (vel1 stops with the feedback)
-    ang = [d[0][1]]
-    for r in d[1:]:
-        ang.append(ang[-1] + math.remainder(r[1] - ang[-1], 2.0 * math.pi))
-    w = [0.0] + [(ang[i] - ang[i - 1]) / (t[i] - t[i - 1]) for i in range(1, len(t))]
-    w = [sum(w[max(1, i - 2):i + 3]) / len(w[max(1, i - 2):i + 3]) if i else 0.0 for i in range(len(w))]  # 5 samples
-    i0 = next(i for i in range(len(t)) if t[i] >= 0.0)
-    w0 = abs(sum(w[i0 - 10:i0]) / 10.0)  # just before the trigger (the encoder may count down)
-    # distance from the trigger until the speed is (and stays) below 2 rad/s
-    dist, stop_t = 0.0, None
-    for i in range(i0 + 1, len(t)):
-        if abs(w[i]) < 2.0 and all(abs(x) < 2.0 for x in w[i:i + 20]):
-            stop_t = t[i]
-            dist = ang[i] - ang[i0]
-            break
-    ipk = max(abs(r[2]) for r in d[i0:])
-    upk = max(r[3] for r in d[i0:])
-    modes = sorted(set(int(round(r[4])) for r in d[i0:]))
-    mm = abs(dist) * MM_PER_RAD
+    c = stop_capture(ctx, csv)
+    w0, stop_t, ipk, upk, modes = c["w0"], c["stop_t"], c["ipk"], c["upk"], c["modes"]
+    mm = abs(c["dist"]) * MM_PER_RAD
     tag = "%s_%g" % (kind, v)
     ctx.m("ebrake_%s_mm" % tag, mm)
     ctx.m("ebrake_%s_ms" % tag, stop_t * 1000 if stop_t else None)
@@ -1235,8 +1275,9 @@ def ebrake_case(ctx, kind, v):
     time.sleep(1.0)
     need(L.home(), "not homed after the stop")
     need(L.mdi("G0 X0", 30), "move after the stop")
-    rc, out2 = ctx.cli(a.usb, "-c", "crash")
-    need("no crash" in out2, "crash record: " + out2[-200:])
+    if ctx.a.target == "hw":
+        rc, out2 = ctx.cli(a.usb, "-c", "crash")
+        need("no crash" in out2, "crash record: " + out2[-200:])
     return detail
 
 
@@ -1246,12 +1287,614 @@ def ebrake_tests():
             def f(ctx, kind=kind, v=v):
                 return ebrake_case(ctx, kind, v)
             f.__name__ = "t_ebrake_%s_%g" % (kind, v)
-            test("ebrake", "ebrake %s at %g mm/s: %s" % (kind, v, EBRAKE[kind][0]), targets=("hw",))(f)
+            test("ebrake", "ebrake %s at %g mm/s: %s" % (kind, v, EBRAKE[kind][0]))(f)
 
 
 EBRAKE_SPEEDS = (os.environ.get("EBRAKE_SPEEDS") or "50,150,300").split(",")
 EBRAKE_KINDS = (os.environ.get("EBRAKE_KINDS") or "off,link,fb,f3").split(",")
 ebrake_tests()
+
+
+# --------------------------------------------------------------------------
+# faults phase: a fault while moving, end to end. Run on its own:
+#   run_hwtest.sh sim --phase-only faults
+#   run_hwtest.sh hw --phase-only faults --only mot_fb,estop
+# Each case: the axis moving (G1 from X-250 towards X250), the cause
+# injected at cruise past X-100 (pins / console commands of the drive, or
+# LinuxCNC's own), the drive's scope capturing the stop. Checked:
+#   - the fault code (fault0.last_fault; names from shared/common.h);
+#   - the stop: the stop mode(s) the config asks for, standing still
+#     within the capture, no runaway (never faster than at the trigger),
+#     the current within 1.3 x conf0.max_ac_cur, the bus below
+#     conf0.max_dc_volt;
+#   - LinuxCNC sees it: off (amplifier fault, a following error, or the
+#     E-stop) within FAULT_LCNC_S;
+#   - with the cause still there the drive doesn't enable (a scope armed
+#     on fault0.en_pid must not trigger), or for a cause that only acts in
+#     motion, the next move trips again;
+#   - with the cause cleared: machine on, homed, moves both ways, no fault.
+# The speed: --fault-speed (sim 300 mm/s, hw 100 mm/s: 600 rpm on the
+# burn-in axis's 10 mm a revolution). FAULTS_INJECT=hw on the sim uses the
+# hw injections where the sim has a more realistic one, to try them.
+
+FAULT_LCNC_S = 3.0  # [s] LinuxCNC must be off this long after the cause
+
+
+def fault_codes():
+    """fault_t of shared/common.h: name -> code."""
+    text = open(os.path.join(REPO, "shared", "common.h")).read()
+    body = text[text.index("NO_ERROR = 0"):]
+    body = body[:body.index("}")]
+    names = re.findall(r"^\s*([A-Z_0-9]+)\s*(?:=\s*\d+)?\s*,", body, re.M)
+    return {n: i for i, n in enumerate(names)}
+
+
+FAULT = fault_codes()
+FAULT_NAME = {v: k for k, v in FAULT.items()}
+
+
+def fname(code):
+    return FAULT_NAME.get(int(code), str(code)) if code is not None else "?"
+
+
+def hw_inject(ctx):
+    return ctx.a.target == "hw" or os.environ.get("FAULTS_INJECT") == "hw"
+
+
+class FastConsole:
+    """The drive's USB console opened ahead, for a command at an exact
+    moment: servoterm-cli takes 1-2 s to start and answer (Pi, under
+    LinuxCNC). Closed right after: another reader of the console would
+    take half of servoterm-cli's answers."""
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.s = serial.Serial(ctx.a.usb, 115200, timeout=0)
+        time.sleep(0.3)
+        self.s.reset_input_buffer()
+
+    def send(self, *cmds):
+        self.s.write(b"".join(c.encode() + b"\n" for c in cmds))
+        self.s.flush()
+        self.ctx.note("fast console: %s" % "; ".join(cmds))
+
+    def close(self):
+        if self.s:
+            time.sleep(0.05)
+            self.s.close()
+            self.s = None
+
+
+def drive(ctx, *cmds, quiet=0.2):
+    rc, out = ctx.cli(ctx.a.usb, *sum([["-c", c] for c in cmds], []), quiet=quiet)
+    return out
+
+
+def dpins(ctx, *names):
+    return ctx.pins(ctx.a.usb, *names, quiet=0.2)
+
+
+def halsetp(pin, value):
+    subprocess.run(["halcmd", "setp", pin, str(value)], timeout=10)
+
+
+def board(ctx):
+    return ctx.a.prefix.split(".")[0] + ".0"  # hm2_7c81.0 / stmbl-sim.0
+
+
+def arm_enable_watch(ctx):
+    """The scope armed on fault0.en_pid rising: it triggers if the drive
+    enables (pid running) at all, however briefly."""
+    out = drive(ctx, "scope0.nch = 2", "scope0.ch0 = fault0.en_pid", "scope0.ch1 = fault0.state", "scope0.div = 1",
+                "scope0.trig = fault0.en_pid", "scope0.edge = 0", "scope0.level = 0.5", "scope0.pre = 0.1",
+                "scope0.mode = 0", "scopearm", "scopestat")
+    need("armed" in out, "enable watch not armed: %s" % out[-200:])
+
+
+def enable_watch_fired(ctx):
+    """None, or what the capture shows: the drive's state when it enabled."""
+    if dpins(ctx, "scope0.state").get("scope0.state", 0) < 2:
+        return None
+    csv = os.path.join(ctx.dir, "enable-watch-%s.csv" % time.strftime("%H%M%S"))
+    rc, out = ctx.cli(ctx.a.usb, "--capture", csv, "--no-arm", "--capture-timeout", "20", timeout=120)
+    try:
+        d = [[float(x) for x in r.split(",")] for r in open(csv).read().split()[1:]]
+        i = next(i for i, r in enumerate(d) if r[1] > 0.5)
+        return "en_pid at t %.4f s, drive states %s (%s)" % (d[i][0], sorted(set(int(r[2]) for r in d[i:])),
+                                                            os.path.basename(csv))
+    except Exception as e:
+        return "triggered (capture: %r)" % e
+
+
+def try_on(L, reset=True, hold=2.0):
+    """Ask LinuxCNC for machine on; returns the task state after hold s
+    and whether the drive's fault pin was seen set meanwhile."""
+    if reset:
+        L.c.state(L.lc.STATE_ESTOP_RESET)
+        L.c.wait_complete()
+    L.c.state(L.lc.STATE_ON)
+    L.c.wait_complete()
+    seen, t0 = False, time.time()
+    while time.time() - t0 < hold:
+        seen = seen or bool(L.pin("fault"))
+        time.sleep(0.005)
+    return L.poll().task_state, seen
+
+
+def refuse_check(ctx, L, code, reset=True, lcnc_off=True):
+    """With the cause still there: LinuxCNC asks for machine on, the drive
+    must not enable and must report the fault again."""
+    arm_enable_watch(ctx)
+    L.errors()
+    st, seen = try_on(L, reset=reset)
+    fired = enable_watch_fired(ctx)
+    p = dpins(ctx, "fault0.state", "fault0.fault", "fault0.last_fault")
+    msgs = L.drive_errors()
+    L.off()
+    need(not fired, "the drive enabled with the cause still there: %s (drive %r)" % (fired, p))
+    if code is not None:
+        need(p.get("fault0.last_fault") == code or p.get("fault0.fault") == code,
+             "with the cause still there: fault %s / last %s, expected %s" % (
+                 fname(p.get("fault0.fault")), fname(p.get("fault0.last_fault")), fname(code)))
+    if lcnc_off:
+        need(st != L.lc.STATE_ON, "LinuxCNC stayed on with the cause still there (fault pin seen %s)" % seen)
+    return "refused (LinuxCNC %s%s)" % ("on" if st == L.lc.STATE_ON else "off",
+                                       ", %s" % msgs[0] if msgs else "")
+
+
+def retrip_check(ctx, L, code, v):
+    """For a cause that only acts in motion: the drive enables at rest, and
+    the next move trips it again."""
+    need(L.on(), "machine on at rest (cause still there) failed: %s" % L.errors())
+    time.sleep(1.0)
+    x = L.poll().position[0]
+    L.errors()
+    L.c.mode(L.lc.MODE_MDI)
+    L.c.wait_complete()
+    L.c.mdi("G1 X%.1f F%d" % (-250 if x > 0 else 250, int(v * 60)))
+    off = L.wait(lambda s: s.task_state != L.lc.STATE_ON, 10.0)
+    p = dpins(ctx, "fault0.state", "fault0.fault", "fault0.last_fault")
+    msgs = L.drive_errors()
+    L.off()
+    need(off, "the next move did not trip (drive %r)" % p)
+    need(p.get("fault0.last_fault") == code, "the next move tripped with %s, expected %s" % (
+        fname(p.get("fault0.last_fault")), fname(code)))
+    return "the next move trips again"
+
+
+def recover_check(ctx, L):
+    """The cause cleared: machine on, homed, a move both ways, no fault."""
+    L.errors()
+    ok = False
+    for _ in range(5):  # the link may take a moment to come back
+        if L.on():
+            ok = True
+            break
+        ctx.note("machine on: task_state %s, %s" % (L.poll().task_state, L.errors()))
+        time.sleep(1.0)
+    need(ok, "machine on after clearing the cause failed: %s" % L.errors())
+    time.sleep(1.0)
+    need(L.home(), "not homed after the fault")
+    need(L.mdi("G0 X-20", 30) and L.mdi("G0 X20", 30) and L.mdi("G0 X0", 30), "moves after the fault")
+    p = dpins(ctx, "fault0.state", "fault0.fault")
+    need(p.get("fault0.state") == 1 and p.get("fault0.fault") == 0, "after recovery: drive %r" % p)
+    errs = L.drive_errors()
+    need(not errs, "LinuxCNC after recovery: %s" % errs)
+    if ctx.a.target == "hw":
+        rc, out = ctx.cli(ctx.a.usb, "-c", "crash")
+        need("no crash" in out, "crash record: " + out[-200:])
+
+
+class FaultCase:
+    """One scenario. Subclasses set the attributes and override inject /
+    persist / clear (and setup for a cause present from the start)."""
+    name = ""
+    what = ""
+    targets = ("hw", "sim")
+    code = None       # the fault name expected in fault0.last_fault (None: no fault)
+    stop = None       # the stop mode pin (fault0.fb_stop, ...) or a fixed mode (int)
+    trig = ("fault0.state", 0, 2.5)  # scope trigger: pin, edge (0 rising, 1 falling), level
+    lcnc_msg = r"amplifier fault"  # what LinuxCNC must report (regex), None: nothing
+    speed = None      # mm/s; None: --fault-speed
+    at_speed = True   # the trigger comes at cruise
+    div = 5           # scope sample divider (0.2 ms rt): 5 x 819 samples = 0.8 s
+    pre = 0.15
+    rapid = False     # G0 instead of G1 (top speed)
+    must_stop = True  # standing still within the capture
+
+    def __init__(self, ctx, L):
+        self.ctx, self.L, self.a = ctx, L, ctx.a
+        self.fast = None
+
+    def setup(self):  # at the start position, before the move
+        pass
+
+    def inject(self):  # at cruise
+        raise NotImplementedError
+
+    def persist(self):  # the cause still there; returns a detail
+        return refuse_check(self.ctx, self.L, FAULT[self.code] if self.code else None)
+
+    def clear(self):  # idempotent: also run after a failure
+        pass
+
+    def check(self, c, detail):  # more checks on the capture; returns the detail
+        return detail
+
+
+def fault_run(ctx, case_cls):
+    a = ctx.a
+    L = ready(ctx)
+    case = case_cls(ctx, L)
+    v = case.speed or a.fault_speed or (300.0 if a.target == "sim" else 100.0)
+    cfg = dpins(ctx, "conf0.max_ac_cur", "conf0.max_dc_volt", "fault0.cmd_stop", "fault0.fb_stop", "fault0.err_stop",
+                "fault0.en_stop", "fault0.stop_time")
+    stop_mode = case.stop if isinstance(case.stop, int) or case.stop is None else int(cfg.get(case.stop, -1))
+    if stop_mode is not None and case.stop == "fault0.fb_stop":
+        stop_mode = 2 if stop_mode > 0 else 0  # fault.c: no quick stop without feedback
+    code = FAULT[case.code] if case.code else 0
+    try:
+        need(L.mdi("G0 X-250", 30), "rapid to X-250")
+        time.sleep(0.5)
+        case.setup()
+        csv = os.path.join(ctx.dir, "fault-%s.csv" % case.name)
+        pin, edge, level = case.trig
+        out = drive(ctx, "scope0.nch = 5", "scope0.ch0 = %s" % angle_pin(ctx), "scope0.ch1 = hv0.iq_fb",
+                    "scope0.ch2 = hv0.dc_volt", "scope0.ch3 = fault0.stop", "scope0.ch4 = fault0.state",
+                    "scope0.div = %d" % case.div, "scope0.trig = %s" % pin, "scope0.edge = %d" % edge,
+                    "scope0.level = %g" % level, "scope0.pre = %g" % case.pre, "scope0.mode = 0", "scopearm",
+                    "scopestat", quiet=0.5)
+        need("armed" in out, "scope not armed: %s" % out[-200:])
+        L.errors()
+        case.fast = FastConsole(ctx)
+        L.c.mode(L.lc.MODE_MDI)
+        L.c.wait_complete()
+        L.c.mdi("G0 X250" if case.rapid else "G1 X250 F%d" % int(v * 60))
+        seen = [0.0]
+
+        def cruising(s):
+            seen[0] = max(seen[0], s.joint[0]["velocity"])
+            return s.joint[0]["velocity"] > 0.97 * v and s.position[0] > -100
+        if not L.wait(cruising, 20, 0.001):
+            raise Fail("never at %g mm/s past X-100 (top %.0f mm/s, at X%.1f, task %s, %s; drive %r)" % (
+                v, seen[0], L.poll().position[0], L.s.task_state, L.errors(),
+                dpins(ctx, "fault0.state", "fault0.last_fault", "hv0.dc_volt")))
+        t0 = time.time()
+        x0 = L.poll().position[0]
+        how = case.inject()
+        case.fast.close()
+        off = L.wait(lambda s: s.task_state != L.lc.STATE_ON, FAULT_LCNC_S if case.at_speed else 15.0)
+        t_off = time.time() - t0
+        task = L.poll().task_state
+        time.sleep(0.5)
+        msgs = L.drive_errors()
+        p = dpins(ctx, "fault0.state", "fault0.fault", "fault0.last_fault", "fault0.stop", "scope0.state")
+        ctx.note("%s: injected at X%.1f (%s), LinuxCNC off %s after %.2f s, task %s, %s; drive %r" % (
+            case.name, x0, how, off, t_off, task, msgs, p))
+        rc, cout = ctx.cli(a.usb, "--capture", csv, "--no-arm", "--capture-timeout", "20", timeout=120)
+        need(rc == 0 and os.path.exists(csv), "no capture (did the trigger %s come?): %s" % (pin, cout[-300:]))
+        c = stop_capture(ctx, csv, extra=("fault0.state",))
+        mm = abs(c["dist"]) * MM_PER_RAD
+        tag = "fault_%s" % case.name
+        ctx.m(tag + "_mm", mm)
+        ctx.m(tag + "_ms", c["stop_t"] * 1000 if c["stop_t"] else None)
+        ctx.m(tag + "_ipk", c["ipk"])
+        ctx.m(tag + "_udc", c["upk"])
+        ctx.m(tag + "_lcnc_s", t_off)
+        detail = "%s; %.0f rad/s: stopped in %s ms, %.1f mm, peak %.1f A, bus %.0f V, stop modes %s; LinuxCNC off after %.2f s" % (
+            fname(p.get("fault0.last_fault")), c["w0"], "%.0f" % (c["stop_t"] * 1000) if c["stop_t"] else "?", mm,
+            c["ipk"], c["upk"], c["modes"], t_off)
+        # the fault
+        need(p.get("fault0.last_fault") == code, "fault %s, expected %s: %s" % (
+            fname(p.get("fault0.last_fault")), case.code or "none", detail))
+        # the stop
+        if case.at_speed:
+            need(c["w0"] > 0.7 * v / MM_PER_RAD, "not at speed at the trigger: " + detail)
+        if case.must_stop:
+            need(c["stop_t"] is not None, "not standing still within the capture: " + detail)
+        need(c["wmax"] <= max(1.15 * c["w0"], c["w0"] + 15.0), "runaway: %.0f rad/s after the trigger: %s" % (
+            c["wmax"], detail))
+        need(c["ipk"] <= 1.3 * cfg.get("conf0.max_ac_cur", 1e9), "current above 1.3 x conf0.max_ac_cur: " + detail)
+        need(c["upk"] < cfg.get("conf0.max_dc_volt", 1e9), "bus at conf0.max_dc_volt: " + detail)
+        if stop_mode is not None:
+            need(stop_mode in c["modes"] and max(c["modes"]) == stop_mode,
+                 "stop mode %s, expected %d (%s): %s" % (c["modes"], stop_mode, case.stop, detail))
+        detail = case.check(c, detail)
+        # LinuxCNC
+        need(off, "LinuxCNC still on %.1f s after the cause: %s" % (t_off, detail))
+        if case.lcnc_msg:
+            need(any(re.search(case.lcnc_msg, m, re.I) for m in msgs), "LinuxCNC said %s, expected /%s/" % (
+                msgs, case.lcnc_msg))
+        else:
+            need(not any(re.search("amplifier fault", m, re.I) for m in msgs), "LinuxCNC: %s" % msgs)
+        # the cause still there
+        detail += "; " + case.persist()
+    except Skip:
+        case.clear()
+        raise
+    except BaseException:
+        # leave the drive and LinuxCNC usable for the next case
+        try:
+            if case.fast:
+                case.fast.close()
+            L.off()
+            case.clear()
+            recover_check(ctx, L)
+        except Exception as e:
+            ctx.note("recovery after the failure: %r" % e)
+        raise
+    case.clear()
+    recover_check(ctx, L)
+    return detail + "; recovered"
+
+
+class MotFb(FaultCase):
+    name = "mot_fb"
+    what = "motor feedback lost: MOT_FB_ERROR, dynamic brake"
+    code = "MOT_FB_ERROR"
+    stop = "fault0.fb_stop"
+
+    def setup(self):
+        if hw_inject(self.ctx):
+            self.src = link_source(self.ctx, "fault0.mot_fb_error")
+
+    def inject(self):
+        if hw_inject(self.ctx):  # the feedback comp's error forced
+            self.fast.send("fault0.mot_fb_error = 1")
+            return "fault0.mot_fb_error = 1 (was %s)" % self.src
+        self.fast.send("enc_fb0.sim_fail = 1")  # a broken cable: position frozen, error
+        return "enc_fb0.sim_fail = 1"
+
+    def clear(self):
+        if getattr(self, "src", None):
+            drive(self.ctx, "fault0.mot_fb_error = %s" % self.src)
+        elif self.a.target == "sim":
+            drive(self.ctx, "enc_fb0.sim_fail = 0")
+
+
+class HvTimeout(FaultCase):
+    name = "hv_timeout"
+    what = "HV board link lost (hv0.drop_link): HV_TIMEOUT_ERROR, the F3 brakes on its own"
+    code = "HV_TIMEOUT_ERROR"
+    stop = 0  # an HV fault: fault0 runs no stop of its own (the F3 brakes: brake_on_loss)
+
+    def inject(self):
+        self.fast.send("hv0.drop_link = 1.5")
+        return "hv0.drop_link = 1.5"
+
+    def persist(self):
+        drive(self.ctx, "hv0.drop_link = 4")  # dropped again, at rest
+        return refuse_check(self.ctx, self.L, FAULT[self.code])
+
+    def clear(self):
+        drive(self.ctx, "hv0.drop_link = 0")
+
+
+class Ferror(FaultCase):
+    name = "ferror"
+    what = "following error (drive limit lowered to 0.3 rad): POS_ERROR"
+    code = "POS_ERROR"
+    stop = "fault0.err_stop"
+
+    def setup(self):
+        self.lim = link_source(self.ctx, "fault0.max_pos_error")
+        # below LinuxCNC's FERROR (1 mm = 0.63 rad): the drive trips first
+        drive(self.ctx, "fault0.max_pos_error = 0.3")
+        if hw_inject(self.ctx):
+            self.force = link_source(self.ctx, "pid0.max_torque")
+            self.nforce = link_source(self.ctx, "pid0.neg_min_torque")
+        else:
+            # an obstacle near X0: hard stops 240 mm either side of the rotor
+            # at X-250 (the axis moves away from the one behind it)
+            u = dpins(self.ctx, "hv0.sim_abs_pos")["hv0.sim_abs_pos"]
+            r = 240.0 / MM_PER_RAD
+            self.stops = "hard stops at %.0f +-%.0f rad" % (u, r)
+            drive(self.ctx, "hv0.sim_min_pos = %g" % (u - r), "hv0.sim_max_pos = %g" % (u + r))
+
+    def inject(self):
+        if hw_inject(self.ctx):  # the torque gone (an overloaded axis): it falls behind
+            self.fast.send("pid0.max_torque = 0", "pid0.neg_min_torque = 0")
+            return "pid0.max_torque = 0"
+        return "the axis runs into an obstacle (%s)" % self.stops
+
+    def persist(self):
+        return retrip_check(self.ctx, self.L, FAULT[self.code], 50.0)
+
+    def clear(self):
+        if getattr(self, "force", None):
+            drive(self.ctx, "pid0.max_torque = %s" % self.force, "pid0.neg_min_torque = %s" % self.nforce)
+        if getattr(self, "stops", False):
+            drive(self.ctx, "hv0.sim_min_pos = 0", "hv0.sim_max_pos = 0")
+        if getattr(self, "lim", None):
+            drive(self.ctx, "fault0.max_pos_error = %s" % self.lim)
+
+
+class EncMon(FaultCase):
+    name = "encmon"
+    what = "commutation offset 40 deg (electrical) wrong: the encoder monitor trips, FB_MON_ERROR"
+    code = "FB_MON_ERROR"
+    stop = "fault0.fb_stop"
+    deg = 40.0  # under 90: the torque keeps its sign (cos 40 = 0.77), no runaway
+
+    def setup(self):
+        p = dpins(self.ctx, "encmon0.fault", "conf0.polecount", "fb_switch0.mot_offset", "fb_switch0.current_com_pos")
+        if "encmon0.fault" not in p:
+            raise Skip("no encoder monitor in the drive's config (link encmon)")
+        need(1 <= p.get("fb_switch0.current_com_pos", 0) <= 3,
+             "the commutation is not from the feedback (current_com_pos %s): encmon would not check" %
+             p.get("fb_switch0.current_com_pos"))
+        self.src = link_source(self.ctx, "fb_switch0.mot_offset")
+        self.off = p["fb_switch0.mot_offset"]
+        self.delta = math.radians(self.deg) / p["conf0.polecount"]  # mechanical [rad]
+
+    def inject(self):
+        self.fast.send("fb_switch0.mot_offset = %.6f" % (self.off + self.delta))
+        return "fb_switch0.mot_offset + %.4f rad" % self.delta
+
+    def persist(self):
+        return retrip_check(self.ctx, self.L, FAULT[self.code], 100.0)
+
+    def clear(self):
+        if getattr(self, "src", None):
+            drive(self.ctx, "fb_switch0.mot_offset = %s" % self.src)
+
+
+class CmdLink(FaultCase):
+    name = "cmd_link"
+    what = "smart-serial link lost (the card's port stopped): CMD_ERROR, quick stop"
+    code = "CMD_ERROR"
+    stop = "fault0.cmd_stop"
+    # no packets: pos_fb stands still for LinuxCNC (its following error); hm2
+    # may report the remote first
+    lcnc_msg = r"following error|amplifier fault"
+
+    def inject(self):
+        self.pin = board(self.ctx) + ".sserial.port-0.run"
+        halsetp(self.pin, 0)
+        return "%s = 0" % self.pin
+
+    def persist(self):
+        # link down: LinuxCNC can switch on (it sees no fault), the drive
+        # gets no enable; then the link comes back with LinuxCNC on: the
+        # drive must stay faulted (CMD error until the enable drops), not
+        # start by itself, and report it
+        arm_enable_watch(self.ctx)
+        L = self.L
+        L.errors()
+        st1, _ = try_on(L, hold=1.5)
+        p1 = dpins(self.ctx, "fault0.state", "fault0.fault")
+        fired = enable_watch_fired(self.ctx)
+        need(not fired, "the drive enabled without the link: %s" % fired)
+        halsetp(self.pin, 1)
+        t0 = time.time()
+        off = L.wait(lambda s: s.task_state != L.lc.STATE_ON, 3.0)
+        t_off = time.time() - t0
+        time.sleep(0.5)
+        fired = enable_watch_fired(self.ctx)
+        p2 = dpins(self.ctx, "fault0.state", "fault0.fault", "fault0.last_fault")
+        msgs = L.drive_errors()
+        L.off()
+        need(p1.get("fault0.fault") == FAULT[self.code], "link down, LinuxCNC %s: drive %r" % (st1, p1))
+        need(not fired, "the drive started by itself when the link came back: %s (%r)" % (fired, p2))
+        if st1 == L.lc.STATE_ON:
+            need(off and any(re.search("amplifier fault", m, re.I) for m in msgs),
+                 "link back with LinuxCNC on: no amplifier fault (%s, %r)" % (msgs, p2))
+        return "link down: drive %s; link back: stayed off, LinuxCNC off after %.2f s (%s)" % (
+            fname(p1.get("fault0.fault")), t_off, msgs[0] if msgs else "-")
+
+    def clear(self):
+        if getattr(self, "pin", None):
+            halsetp(self.pin, 1)
+            time.sleep(1.0)
+
+
+class Estop(FaultCase):
+    name = "estop"
+    what = "E-stop while moving: no fault, quick stop (en_stop)"
+    code = None
+    stop = "fault0.en_stop"
+    trig = ("fault0.state", 1, 0.5)
+    lcnc_msg = None
+
+    def inject(self):
+        self.L.c.state(self.L.lc.STATE_ESTOP)
+        return "LinuxCNC E-stop"
+
+    def persist(self):
+        need(self.L.poll().task_state == self.L.lc.STATE_ESTOP, "LinuxCNC not in E-stop")
+        # machine on refused in E-stop (no reset): the drive stays off
+        return refuse_check(self.ctx, self.L, None, reset=False)
+
+
+class BusOv(FaultCase):
+    """Sim only: a heavy axis (20 x the motor's inertia: a 200 kg table on a
+    10 mm screw) stopped hard from 500 mm/s (machine off: the quick stop at
+    conf0.max_hv_power) by a drive without a brake chopper (as the bench
+    drive: hv0.sim_chop_r = 0). The braking energy goes into the drive's
+    caps."""
+    name = "bus_ov"
+    what = "machine off at 500 mm/s, 20x inertia, no brake chopper: the bus rises"
+    targets = ("sim",)
+    code = None
+    stop = "fault0.en_stop"
+    trig = ("fault0.state", 1, 0.5)
+    lcnc_msg = None
+    speed = 500.0
+    rapid = True
+    load = 20  # the axis's inertia, times the motor's
+    div = 10
+    pre = 0.1
+    # fault0 scales the current down between conf0.high_dc_volt and
+    # max_dc_volt: at the clamp there is next to no braking torque left and
+    # the axis coasts (DEBUGNOTES 2026-12-02); what must hold is the drive's
+    # own protection
+    must_stop = False
+
+    def check(self, c, detail):
+        d = c["rows"]
+        w_end = abs(c["dist"]) and abs(math.remainder(d[-1][1] - d[-6][1], 2 * math.pi)) / (d[-1][0] - d[-6][0])
+        p = dpins(self.ctx, "hv0.sim_hv_fault", "hv0.sim_vbus", "fault0.high_dc_volt")
+        need(p.get("hv0.sim_hv_fault") == 0, "the F3 tripped on over-voltage (410 V): %s" % detail)
+        need(c["upk"] > p.get("fault0.high_dc_volt", 1e9), "the bus stayed below high_dc_volt: not a test of it: " + detail)
+        need(w_end < c["w0"], "not slowing down: " + detail)
+        return detail + ", %.0f rad/s at the end of the capture" % w_end
+
+    def setup(self):
+        p = dpins(self.ctx, "hv0.sim_chop_r", "hv0.sim_j", "conf0.j_sys")
+        self.j = link_source(self.ctx, "hv0.sim_j")
+        self.chop, self.jsys = p["hv0.sim_chop_r"], p["conf0.j_sys"]
+        # the load's inertia in the motor model and in the drive's config
+        # (pid0 / qstop0 j_sys), as for a tuned heavy axis
+        n = float(os.environ.get("FAULTS_BUS_J", self.load))
+        drive(self.ctx, "hv0.sim_chop_r = 0", "hv0.sim_j = %g" % (n * p["hv0.sim_j"]),
+              "conf0.j_sys = %g" % ((n - 1) * p["hv0.sim_j"]))
+
+    def inject(self):
+        self.L.c.state(self.L.lc.STATE_OFF)
+        return "machine off"
+
+    def persist(self):
+        return "-"
+
+    def clear(self):
+        if getattr(self, "chop", None) is not None:
+            drive(self.ctx, "hv0.sim_chop_r = %g" % self.chop, "hv0.sim_j = %s" % self.j, "conf0.j_sys = %g" % self.jsys)
+
+
+class MainsLoss(FaultCase):
+    """Sim only: the mains (contactor) drop while moving; the bus runs
+    down on the motor's losses."""
+    name = "mains_loss"
+    what = "mains lost while moving (hv0.sim_mains = 0)"
+    targets = ("sim",)
+    code = "HV_VOLT_ERROR"
+    stop = "fault0.err_stop"
+    at_speed = False
+
+    def setup(self):
+        self.mains = dpins(self.ctx, "hv0.sim_mains")["hv0.sim_mains"]
+
+    def inject(self):
+        self.fast.send("hv0.sim_mains = 0")
+        return "hv0.sim_mains = 0"
+
+    def clear(self):
+        if getattr(self, "mains", None):
+            drive(self.ctx, "hv0.sim_mains = %g" % self.mains)
+            time.sleep(1.0)
+
+
+FAULT_CASES = [MotFb, HvTimeout, Ferror, EncMon, CmdLink, Estop, BusOv, MainsLoss]
+
+
+def fault_tests():
+    for cls in FAULT_CASES:
+        def f(ctx, cls=cls):
+            return fault_run(ctx, cls)
+        f.__name__ = "t_fault_%s" % cls.name
+        test("faults", "fault %s: %s" % (cls.name, cls.what), targets=cls.targets)(f)
+
+
+fault_tests()
 
 
 # --------------------------------------------------------------------------
@@ -1317,7 +1960,7 @@ def run_phase(ctx, phase):
 
 def report(a):
     phases = []
-    for ph in ("drive", "lcnc", "ebrake", "post"):
+    for ph in ("drive", "lcnc", "ebrake", "faults", "post"):
         p = os.path.join(a.out, "results-%s.json" % ph)
         if os.path.exists(p):
             phases.append(json.load(open(p)))
@@ -1353,7 +1996,7 @@ def report(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--phase", choices=["drive", "lcnc", "ebrake", "post", "report"], required=True)
+    p.add_argument("--phase", choices=["drive", "lcnc", "ebrake", "faults", "post", "report"], required=True)
     p.add_argument("--target", choices=["hw", "sim"], default="hw")
     p.add_argument("--out", required=True, help="run directory")
     p.add_argument("--usb", default=stmbl_usb(), help="the drive's USB console (sim: its pty)")
@@ -1372,13 +2015,15 @@ def main():
     p.add_argument("--rt-fail", type=float, default=0.97, help="fail rt max above this part of the period")
     p.add_argument("--ebrake-max-cur", type=float, default=10.0, help="A, the drive's max_ac_cur (ebrake phase)")
     p.add_argument("--ebrake-max-dc", type=float, default=380.0, help="V, highest DC bus during a stop")
+    p.add_argument("--fault-speed", type=float, default=0.0,
+                   help="mm/s, the move a fault case interrupts (0: sim 300, hw 100)")
     a = p.parse_args(os.environ.get("HWTEST_ARGS", "").split() if len(sys.argv) <= 1 else None)
     os.makedirs(a.out, exist_ok=True)
     if a.phase == "report":
         return report(a)
     ctx = Ctx(a)
     results = run_phase(ctx, a.phase)
-    if a.phase in ("lcnc", "ebrake"):
+    if a.phase in ("lcnc", "ebrake", "faults"):
         try:
             lcnc(ctx).off()
         except Exception:

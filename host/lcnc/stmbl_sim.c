@@ -22,6 +22,10 @@
  * finds stmbl_sim_can_xfer / stmbl_sim_can_wait here. The pins above then
  * stay unused (stmblcan.0.<node>.* are the drive's).
  *
+ * stmbl-sim.0.sserial.port-0.run (in, default 1) is hm2's pin of that name
+ * (<board>.sserial.port-0.run): 0 stops the packets both ways, as a pulled
+ * cable, the drive running on (hwtest/suite: ebrake link, faults cmd_link).
+ *
  * Only one drive per LinuxCNC instance: the drive's HAL is a single global.
  * uspace only (the console uses a pty and a thread).
  */
@@ -65,6 +69,7 @@ typedef struct {
   hal_bit_t *out[4];
   hal_bit_t *in[4];
   hal_float_t *scale;
+  hal_bit_t *run;  // hm2's sserial.port-0.run: 0 = no packets (a pulled cable)
 } pins_t;
 
 static int comp_id;
@@ -80,6 +85,7 @@ static void update(void *arg, long period) {
   pd.enable       = *p->enable;
   pd.index_enable = *p->index_enable;
   pd.con_cmd      = (uint16_t)(*p->con_cmd & 0x3ff);
+  pd.no_link      = !*p->run;
   for(int i = 0; i < 4; i++) {
     pd.out[i] = *p->out[i];
   }
@@ -117,6 +123,10 @@ static int export_pins(void) {
   r |= hal_pin_bit_newf(HAL_IN, &pins->enable, comp_id, PREFIX ".enable");
   r |= hal_pin_bit_newf(HAL_OUT, &pins->fault, comp_id, PREFIX ".fault");
   r |= hal_pin_bit_newf(HAL_IO, &pins->index_enable, comp_id, PREFIX ".index_enable");
+  r |= hal_pin_bit_newf(HAL_IN, &pins->run, comp_id, PREFIX ".sserial.port-0.run");
+  if(!r) {
+    *pins->run = 1;
+  }
   for(int i = 0; i < 4 && !r; i++) {
     r |= hal_pin_bit_newf(HAL_IN, &pins->out[i], comp_id, PREFIX ".out-%02d", i);
     r |= hal_pin_bit_newf(HAL_OUT, &pins->in[i], comp_id, PREFIX ".in-%02d", i);

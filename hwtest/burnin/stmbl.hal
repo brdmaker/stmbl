@@ -24,6 +24,11 @@ net xfault  joint.0.amp-fault-in  <=  hm2_[HOSTMOT2](BOARD).0.stbl.0.0.fault
 net user-enable iocontrol.0.user-request-enable => estop-latch.0.reset
 net enable-latch estop-latch.0.ok-out => iocontrol.0.emc-enable-in
 net watchdog hm2_[HOSTMOT2](BOARD).0.watchdog.has_bit => estop-latch.0.fault-in
+# LinuxCNC (2.9) runs a machine-on request even in E-stop: motion enables,
+# and the drive with it, for a few task cycles (~25 ms) until task sees the
+# E-stop. motion.enable from the E-stop state refuses that enable
+# (hwtest/suite faults estop, DEBUGNOTES 2026-12-02).
+net estop-out iocontrol.0.user-enable-out => motion.enable
 
 # create signals for tool loading loopback
 net tool-prep-loop iocontrol.0.tool-prepare => iocontrol.0.tool-prepared

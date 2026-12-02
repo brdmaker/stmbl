@@ -72,6 +72,15 @@ void stmbl_sim_update(stmbl_sim_pd_t *pd, long period_ns) {
   sim_sserial_io_t *io = &sim_sserial_io;
   long rt_ns           = (long)(RT_PERIOD * 1e9 + 0.5);
 
+  if(pd->no_link) {  // no packet: the drive runs on and times out; pd keeps the last answer
+    carry_ns += period_ns;
+    while(carry_ns >= rt_ns) {
+      carry_ns -= rt_ns;
+      tick();
+    }
+    return;
+  }
+
   io->pos_cmd      = pd->pos_cmd;
   io->vel_cmd      = pd->vel_cmd;
   io->scale        = pd->scale;

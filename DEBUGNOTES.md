@@ -16,6 +16,41 @@ Entry format:
 
 ---
 
+## 2026-12-02  hwtest ebrake assumed enc_fb0: wrong on the yaskawa_abs bench
+- Area:    `hwtest/suite/hwtest.py` (ebrake_case)
+- Status:  Fixed
+- Symptom: (by reading) the scope channel `enc_fb0.pos` and the relink `fault0.mot_fb_error = enc_fb0.error` name a comp the SGMAH config doesn't load (yaskawa_abs0): the capture would keep its old channel and the fb case would leave mot_fb_error forced at 1 (no enable after).
+- Cause:   written for the earlier incremental bench motor.
+- Fix:     the angle is `fb_switch0.mot_fb_no_offset` (any feedback comp; sim: hv0.sim_pos), the link source is read before forcing and put back. ebrake now also runs on the sim (`run_hwtest.sh sim --phase-only ebrake`, passes); the yaskawa case itself needs the bench (not run: bench off).
+
+## 2026-12-02  LinuxCNC enables the drive ~25 ms on a machine-on request in E-stop
+- Area:    LinuxCNC 2.9 task (`emcTaskSetState(ON)` calls `emcTrajEnable` in any state); `hwtest/burnin*/*.hal`, `linuxcnc/config/stmbl.hal`
+- Status:  Fixed (in the rigs' HAL)
+- Symptom: hwtest/suite faults `estop`: in E-stop, a machine-on request (no reset) enabled motion and the drive (fault0.state 2 then 1, en_pid on 24 ms) before task saw the E-stop and turned it off again.
+- Cause:   task passes SET_STATE through in ESTOP; motion enables until the next task cycle. Nothing in HAL gated the amp enable with the E-stop.
+- Fix:     `iocontrol.0.user-enable-out => motion.enable` (motion refuses: "can't enable motion, enable input is false"). Test: `run_hwtest.sh sim --phase-only faults --only estop` (failed before: the enable watch triggered). brdmot's machine configs: check their E-stop chains the same way.
+
+## 2026-12-02  Encoder monitor trips on the burn-in sim when conf0.l is the motor's wrong L
+- Area:    `hwtest/burnin-sim/sim.txt` (hv0.sim_l 0.0049, conf0.l 0.023), `shared/comps/encmon.c`
+- Status:  Note
+- Symptom: faults `bus_ov` (20x inertia, high q current): FB_MON_ERROR during the acceleration, no encoder fault.
+- Cause:   encmon's model takes conf0.l; the w L iq term of the d residual with L 4.7x wrong is ~0.4 of the back-EMF (thres 0.3). On a drive with a right conf0.l this doesn't happen.
+- Fix:     the faults phase on the sim links encmon with `encmon0.l = hv0.sim_l`, `encmon0.r = hv0.sim_r` (run_hwtest.sh). A drive with encmon needs conf0.l measured right.
+
+## 2026-12-02  No chopper, heavy axis: a quick stop sits at the max_dc_volt clamp and hardly brakes
+- Area:    `shared/comps/fault.c` (scale from high_dc_volt to max_dc_volt), drives without a brake chopper (the bench)
+- Status:  Known
+- Symptom: faults `bus_ov` (sim): burn-in motor with 20x its inertia (a ~200 kg table on a 10 mm screw), machine off at 500 mm/s: the bus rises to 379.9 V and stays there, the current is scaled to ~0, the axis goes ~340 mm in the 1.5 s captured (a braked stop: ~2 mm). No fault, the F3's 410 V never reached.
+- Cause:   the drive protects its caps, so the braking power is only the losses; the energy (~30 J) is twice what 540 uF take between 297 and 380 V.
+- Fix:     hardware: a brake chopper (as 2026-10-18). The test asserts the protection (no F3 over-voltage, bus under max_dc_volt, slowing down).
+
+## 2026-12-02  fault0.min_dc_volt links conf0.min_dc_volt, which doesn't exist (conf0.low_dc_volt is dead)
+- Area:    `conf/template/pid.txt`, `mpid.txt`, `uf.txt`, `acvf.txt` (`fault0.min_dc_volt = conf0.min_dc_volt`); `src/comps/conf.c` (`low_dc_volt`, default 24 in conf.txt)
+- Status:  Open
+- Symptom: boot prints `not found: conf0.min_dc_volt` (and `fault0.max_vel_error`, `fault0.vel_error`: pins fault.c doesn't have); the undervoltage trip is fault0's own default 20 V whatever conf0.low_dc_volt says (faults `mains_loss`: HV_VOLT_ERROR at 20 V).
+- Cause:   the template names a conf pin that was never there.
+- Fix:     not changed: linking conf0.low_dc_volt (default 24) would trip every 24 V-bus drive (steppers); needs a decision on the default first (e.g. low_dc_volt 20, or per template). Then a host test that boots each template without `not found`.
+
 ## 2026-11-25  yaskawa_abs: 10-18 % frame errors only while enabled: a bad encoder cable (PWM noise)
 - Area:    hardware (encoder cable), `src/comps/yaskawa_abs.c` (fault 2 after max_err bad frames)
 - Status:  Fixed (cable replaced)

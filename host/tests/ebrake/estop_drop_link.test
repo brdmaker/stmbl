@@ -1,0 +1,53 @@
+# Emergency braking (docs/emergency_stop.md) on the burn-in axis (10 mm a
+# revolution): at 188 rad/s (300 mm/s) something fails; hv0.sim_dist,
+# zeroed then, is how far the axis went (1 rad = 1.59 mm). Coasting takes
+# ~16 rad (26 mm) and ~180 ms.
+# hv0.drop_link (the firmware's test pin, as hwtest/suite's ebrake f3 and
+# faults hv_timeout cases use it): the F4 sends the F3 nothing for 0.5 s.
+# The F3 brakes on its own as with sim_f4_dead (brake_on_loss), the F4
+# gets no answers: HV_TIMEOUT_ERROR (9) after 3 rt ticks, an HV fault, so
+# fault0 runs no stop of its own. After the drop the fault stays latched
+# in fault0 until the enable drops; then the drive enables again.
+@args --drive ../hwtest/burnin/ECMA-C30604FS/stmbl.conf
+@timeout 120
+lcnc 0 0
+run 0.5
+lcnc 1 0
+run 1.5
+lcnc 1 300
+run 1
+hv0.sim_vel
+hv0.sim_dist = 0
+hv0.drop_link = 0.5
+run 0.001
+hv0.fault
+hv0.sim_f3_brake
+fault0.stop
+run 0.25
+hv0.sim_dist
+hv0.sim_vel
+run 0.5
+hv0.drop_link
+fault0.state
+fault0.fault
+fault0.en_out
+lcnc 0 0
+run 0.1
+fault0.state
+lcnc 1 0
+run 1.5
+fault0.state
+fault0.fault
+@expect hv0.sim_vel[1] ~ 188.5 1%
+@expect hv0.fault[1] == 9
+@expect hv0.sim_f3_brake[1] == 1
+@expect fault0.stop[1] == 0
+@expect hv0.sim_dist ~ 3.8 0.8
+@expect hv0.sim_vel[2] ~ 0 0.5
+@expect hv0.drop_link == 0
+@expect fault0.state[1] == 3
+@expect fault0.fault[1] == 9
+@expect fault0.en_out == 0
+@expect fault0.state[2] == 0
+@expect fault0.state[3] == 1
+@expect fault0.fault[2] == 0

@@ -17,7 +17,11 @@ net xfault  joint.0.amp-fault-in  <=  stmbl-sim.0.fault
 #net xindex  joint.0.index-enable  <=> stmbl-sim.0.index_enable
 
 # No hostmot2 watchdog to latch: estop follows the GUI.
-net estop-loop iocontrol.0.user-enable-out => iocontrol.0.emc-enable-in
+# LinuxCNC (2.9) runs a machine-on request even in E-stop: motion enables,
+# and the drive with it, for a few task cycles (~25 ms) until task sees the
+# E-stop. motion.enable from the E-stop state refuses that enable
+# (hwtest/suite faults estop, DEBUGNOTES 2026-12-02).
+net estop-loop iocontrol.0.user-enable-out => iocontrol.0.emc-enable-in motion.enable
 
 # create signals for tool loading loopback
 net tool-prep-loop iocontrol.0.tool-prepare => iocontrol.0.tool-prepared

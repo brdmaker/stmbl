@@ -321,10 +321,15 @@ or LV supply is needed.
 `hwtest/suite/run_hwtest.sh hw --phase-only ebrake` (the axis moves; see
 `hwtest/suite/README.md`) runs each cause at each speed (`EBRAKE_SPEEDS`,
 default 50,150,300 mm/s; `EBRAKE_KINDS` off,link,fb,f3) during a G1 move
-under LinuxCNC. The drive's scope records the encoder's own angle
-(`enc_fb0.pos`, which keeps counting whatever the drive's state), the q
-current, the DC bus and `fault0.stop` around the stop; then the drive must
-come back into service (machine on, home, a move, no crash record).
+under LinuxCNC. The drive's scope records the motor feedback's own angle
+(`fb_switch0.mot_fb_no_offset`, which keeps counting whatever the drive's
+state, for any feedback comp; on the sim the motor model's `hv0.sim_pos`),
+the q current, the DC bus and `fault0.stop` around the stop; then the drive
+must come back into service (machine on, home, a move, no crash record).
+The same cases run on the simulated drive (`run_hwtest.sh sim --phase-only
+ebrake`). The `faults` phase (`hwtest/suite/README.md`) runs these causes
+and more end to end: the fault code, LinuxCNC's reaction, no enable while
+the cause persists, recovery.
 
 | Cause | How it is made | 50 mm/s | 150 mm/s | 300 mm/s (188 rad/s) |
 |---|---|---|---|---|
@@ -424,6 +429,11 @@ New simulator pins:
   last packet's frame and brakes as `ls.c` does (`hv0.sim_f3_brake`). The
   simulated F3 now also models curpid's voltage-mode current clamp.
 - `lcncstop` (smart-serial) and `canplug 0` (CAN): the link goes away.
+- `hv0.drop_link = <s>` (the firmware's test pin): the F4 sends the F3
+  nothing for that long; the simulated F3 acts as with `sim_f4_dead`, the
+  F4 reports HV_TIMEOUT_ERROR (`estop_drop_link`).
+- `stmbl-sim.0.sserial.port-0.run = 0` (LinuxCNC, as hm2's pin): no more
+  packets either way, the drive runs on and times out.
 
 ```
 make -C host check      # includes host/tests/estop_*.test

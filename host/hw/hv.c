@@ -145,6 +145,11 @@ HAL_PIN(sim_stop_max);   // both 0: none. Set sim_upos to start against one.
 HAL_PIN(sim_motor);      // 0: PMSM on the HV board, 1: two-phase stepper on two H-bridges
 HAL_PIN(sim_fault);      // an HV board fault code (common.h fault_t): reported, and the bridge off
 HAL_PIN(sim_f4_dead);    // 1: the F4 stops talking (LV side lost); the F3 keeps the last packet
+// as src/comps/hv.c (test): the F4 sends nothing to the F3 for this many
+// seconds (counts down). The F3 acts as with sim_f4_dead; the F4 gets no
+// answers: HV_TIMEOUT_ERROR, held after the link is back until en drops
+// (the F3's link_to rose: shared/hv_link.h), unless the F3 has its own fault
+HAL_PIN(drop_link);
 HAL_PIN(sim_f3_brake);   // out: the F3 brakes on its own (brake_on_loss)
 HAL_PIN(sim_f3_gave_up); // out: ... and gave up (current not held; kept until the F4 is back)
 HAL_PIN(sim_detent);     // stepper detent torque amplitude [Nm]
@@ -248,6 +253,9 @@ struct hv_ctx_t {
   float mains_ph;  // mains phase, 0..1
   float ov_err;    // io.c's err_filter state
   int hv_fault;    // the F3's own fault (over-voltage), until the F4 disables it
+  int drop_ticks;  // rt ticks without an answer (drop_link)
+  int link_err;    // a drop while enabled: HV_TIMEOUT_ERROR until en drops
+  int last_en_cmd; // the F4's enable in its last packet
   float hbrake_t;  // [s] since the holding brake's output changed
   int chop;        // the chopper is on
   double abs0;      // upos where sim_abs_pos is 0 (the start)
@@ -522,10 +530,26 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   float q_cmd = PIN(q_cmd);
   float pos   = PIN(pos);
   float vel   = PIN(vel);
-  if(PIN(en) <= 0.0) {  // the F3 clears its faults when disabled
+  // drop_link: the F4 sends nothing; it gets no answers (HV_TIMEOUT_ERROR)
+  int f4_gone = PIN(sim_f4_dead) > 0.0 || PIN(drop_link) > 0.0;
+  if(PIN(drop_link) > 0.0) {
+    PIN(drop_link) = MAX(PIN(drop_link) - period, 0.0);
+    ctx->drop_ticks++;
+    if(PIN(en) > 0.0) {
+      ctx->link_err = 1;
+    }
+  } else {
+    ctx->drop_ticks = 0;
+  }
+  if(PIN(en) <= 0.0) {
+    ctx->link_err = 0;
+  }
+  // the F4's enable, as far as the F3 has heard it
+  int f4_en = f4_gone ? ctx->last_en_cmd : PIN(en) > 0.0;
+  if(!f4_en) {  // the F3 clears its faults when disabled
     ctx->hv_fault = NO_ERROR;
   }
-  int en = PIN(en) > 0.0 && PIN(sim_fault) <= 0.0 && !ctx->hv_fault;  // the F3 switches off on its faults
+  int en = f4_en && PIN(sim_fault) <= 0.0 && !ctx->hv_fault;  // the F3 switches off on its faults
   if(PIN(rev) > 0.0) {
     q_cmd *= -1.0;
     pos = minus(0, pos);
@@ -547,7 +571,8 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   // brakes on its own as stm32f303/src/comps/ls.c does, else it switches off
   int f3_brake = 0;
   int volt_cmd = PIN(cmd_mode) == 0.0;
-  if(PIN(sim_f4_dead) <= 0.0) {
+  if(!f4_gone) {
+    ctx->last_en_cmd = PIN(en) > 0.0;
     ctx->last_pos   = pos;
     ctx->last_en    = en;
     ctx->last_flag  = PIN(brake_on_loss) > 0.0;
@@ -689,7 +714,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
       // shared/comps/curpid.c in voltage mode: the command scaled down while
       // the current is above max_cur, unless braking (flags.brake, or the
       // F3's own brake)
-      if(f3_brake || (PIN(brake) > 0.0 && PIN(sim_f4_dead) <= 0.0)) {
+      if(f3_brake || (PIN(brake) > 0.0 && !f4_gone)) {
         ctx->vscale = 1.0;
       } else {
         ctx->vscale += (max_cur * max_cur - (id * id + iq * iq)) * 500.0 * f3_dt;
@@ -865,6 +890,12 @@ feedback:
   PIN(dc_volt)  = PIN(sim_motor) > 0.0 ? udc : ctx->udc_meas;
   PIN(sim_vbus) = PIN(sim_motor) > 0.0 ? udc : ctx->vbus;
   PIN(fault)    = PIN(sim_fault) > 0.0 ? PIN(sim_fault) : ctx->hv_fault;
+  if(PIN(fault) == 0.0 && ctx->link_err) {
+    PIN(fault) = HV_TIMEOUT_ERROR;  // the F3 reported the dropout (hv_link_fault)
+  }
+  if(ctx->drop_ticks > 2) {
+    PIN(fault) = HV_TIMEOUT_ERROR;  // no answer for 3 rt ticks, as src/comps/hv.c
+  }
   PIN(fw_version) = PIN(sim_fw_version);
   if(PIN(fw_check) > 0.0 && PIN(fw_version) != PIN(fw_image) && PIN(fault) == 0.0) {
     PIN(fault) = HV_VERSION_ERROR;  // as src/comps/hv.c: no enable with another HV firmware
