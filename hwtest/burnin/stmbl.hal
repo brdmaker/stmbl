@@ -28,7 +28,11 @@ net watchdog hm2_[HOSTMOT2](BOARD).0.watchdog.has_bit => estop-latch.0.fault-in
 # and the drive with it, for a few task cycles (~25 ms) until task sees the
 # E-stop. motion.enable from the E-stop state refuses that enable
 # (hwtest/suite faults estop, DEBUGNOTES 2026-12-02).
-net estop-out iocontrol.0.user-enable-out => motion.enable
+# user-enable-out into the latch's ok-in too: a software E-stop (GUI, task)
+# latches it, emc-enable-in drops, and LinuxCNC stays in E-stop until reset.
+# Without it the latch only saw the watchdog: LinuxCNC fell straight back to
+# ESTOP_RESET (hwtest/suite faults estop on the bench, 2026-12-03).
+net estop-out iocontrol.0.user-enable-out => motion.enable estop-latch.0.ok-in
 
 # create signals for tool loading loopback
 net tool-prep-loop iocontrol.0.tool-prepare => iocontrol.0.tool-prepared

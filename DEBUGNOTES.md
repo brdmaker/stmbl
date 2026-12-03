@@ -50,7 +50,15 @@ Entry format:
   sserial_restart.sh); in LinuxCNC (cmd_link, sampled with brdmot
   tools/bench/lcnc_sample.sh) it jumped. Fix belongs in hm2 (open).
   (3) estop: the test read task_state at once; now it waits up to 2 s.
-  Not yet rerun on the bench (below).
+  Then the real cause: the bench chain (estop_latch, ok-out =>
+  emc-enable-in) never saw a software E-stop: user-enable-out wasn't in
+  the latch's ok-in, so emc-enable-in stayed true and LinuxCNC fell straight
+  back to ESTOP_RESET (task_state 2): its E-stop acted like machine off.
+  Fixed: `net estop-out iocontrol.0.user-enable-out => motion.enable
+  estop-latch.0.ok-in` (hwtest/burnin, linuxcnc/config). Bench: faults
+  estop passes (quick stop 54 ms, machine on refused in E-stop), mot_fb
+  still passes. brdmot configs with the same gap: webui/mill/bench/mill.hal,
+  hostmot2/own/docs/*/stmbl.hal (brdmot DEBUGNOTES).
   The "runner starts exited at once" flake: the drive was in RT_TOO_LONG
   (rt 198.7 us of 200, its HAL stopped, frt too: sserial frozen at
   connected 1, answering nothing), so hm2 found no remote and stmbl.hal
