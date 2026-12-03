@@ -188,9 +188,14 @@ test_errlog: tests/test_errlog.c ../shared/errlog.c ../shared/errlog.h
 test_adc_sum: tests/test_adc_sum.c ../shared/adc_sum.h ../shared/sserial_sync.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -o $@ tests/test_adc_sum.c -lm
 
+# shared/lbp_mem.h: an LBP remote's tables (sserial parser, lbp_dev)
+test_lbp_mem: tests/test_lbp_mem.c ../shared/lbp_mem.h
+	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -o $@ tests/test_lbp_mem.c ../shared/crc8.c
+
 # Self-checking suite (tests/*.test, see tests/run_tests.py); fails on any
 # unmet expectation.
-check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs
+check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs test_lbp_mem
+	@./test_lbp_mem
 	@./test_iabs
 	@./test_cdc_in
 	@./test_f3_io

@@ -33,6 +33,7 @@
 #include "setup.h"
 #include "sserial_sync.h"
 #include "sserial_port.h"
+#include "lbp_mem.h"
 #include <string.h>
 
 HAL_COMP(sserial);
@@ -720,56 +721,62 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
         }
         ctx->rxpos += discovery.output + 2;
       }
-    } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 0) {  //read
-      //size = 1 + 2*ctx->lbp.as  + 1
-      int size = 2 * ctx->lbp.as + 2;
-      ctx->timeout  = 0;
-      if(available >= size) {
-        if(ctx->lbp.as) {  //ctx->address included in command = cmd+addr+addr+crc
-          ctx->address = ctx->rxbuf[(ctx->rxpos + 1) % sizeof(ctx->rxbuf)] + (ctx->rxbuf[(ctx->rxpos + 2) % sizeof(ctx->rxbuf)] << 8);
-          ctx->rxpos += 4;
-        } else {  //ctx->address not included in command = cmd+crc
-          ctx->rxpos += 2;
-        }
-        //TODO: causes timeouts...
-        //if((ctx->address + (1 << ctx->lbp.ds)) < ARRAY_SIZE(ctx->slave)) {  //check if ctx->address is valid
-        memcpy((void *)ctx->txbuf, &ctx->slave[ctx->address], (1 << ctx->lbp.ds));
-        send(ctx, (1 << ctx->lbp.ds), 1);
-        //}
-        if(ctx->lbp.ai) {  //auto increment ctx->address by datasize
-          ctx->address += (1 << ctx->lbp.ds);
-        }
-      }
-    } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 1) {  // ctx->lbp (addr1 addr2) data0, data1,...
-      //size = 1 + 2*ai +ds +crc
-      int size = 2 * ctx->lbp.as + (1 << ctx->lbp.ds) + 2;
-      ctx->timeout  = 0;
-      if(available >= size) {
-        if(ctx->lbp.as) {  //ctx->address included in command = cmd+addr+addr+crc
-          ctx->address = ctx->rxbuf[(ctx->rxpos + 1) % sizeof(ctx->rxbuf)] + (ctx->rxbuf[(ctx->rxpos + 2) % sizeof(ctx->rxbuf)] << 8);
-          ctx->rxpos += 3;
-        } else {  //ctx->address not included in command = cmd+crc
-          ctx->rxpos += 1;
-        }
-        //TODO: check size
-        if((ctx->address + (1 << ctx->lbp.ds)) < ARRAY_SIZE(ctx->slave)) {  //check if ctx->address is valid
-          for(int i = 0; i < (1 << ctx->lbp.ds); i++) {
-            ctx->slave[ctx->address + i] = ctx->rxbuf[(ctx->rxpos + i) % sizeof(ctx->rxbuf)];
+    } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 0) {  //read: cmd [addr addr] crc
+      int len = 1 + 2 * ctx->lbp.as;
+      int nb  = 1 << ctx->lbp.ds;
+      ctx->timeout = 0;
+      if(available >= len + 1) {
+        //as shared/lbp_dev.c: a request with a bad crc gets no reply (its
+        //address could be anything); a read past the tables answers zeros
+        if(!crc_reuest(ctx, len)) {
+          PIN(crc_error)
+          ++;
+        } else {
+          if(ctx->lbp.as) {
+            ctx->address = ctx->rxbuf[(ctx->rxpos + 1) % sizeof(ctx->rxbuf)] + (ctx->rxbuf[(ctx->rxpos + 2) % sizeof(ctx->rxbuf)] << 8);
+          }
+          uint8_t d[8];
+          lbp_mem_read(ctx->slave, sizeof(ctx->slave), ctx->address, d, nb);
+          memcpy((void *)ctx->txbuf, d, nb);
+          send(ctx, nb, 1);
+          if(ctx->lbp.ai) {  //auto increment ctx->address by datasize
+            ctx->address += nb;
           }
         }
-        ctx->rxpos += (1 << ctx->lbp.ds) + 1;
-        //the write is acknowledged like a local write: one byte, no crc.
-        //Without it the card's SSLBP times out (local error 3, Timeout)
-        //and hm2 reports the parameter write as failed (DEBUGNOTES 2026-12-03)
-        ctx->txbuf[0] = 0x00;
-        send(ctx, 1, 0);
-        //update globals
-        float tmp;
-        memcpy(&tmp, &ctx->slave[scale_address], 4);
-        PIN(scale) = tmp;
-        if(ctx->lbp.ai) {  //auto increment ctx->address by datasize
-          ctx->address += (1 << ctx->lbp.ds);
+        ctx->rxpos += len + 1;
+      }
+    } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 1) {  //write: cmd [addr addr] data crc
+      int len = 1 + 2 * ctx->lbp.as;
+      int nb  = 1 << ctx->lbp.ds;
+      ctx->timeout = 0;
+      if(available >= len + nb + 1) {
+        if(!crc_reuest(ctx, len + nb)) {  //not stored, not acknowledged
+          PIN(crc_error)
+          ++;
+        } else {
+          if(ctx->lbp.as) {
+            ctx->address = ctx->rxbuf[(ctx->rxpos + 1) % sizeof(ctx->rxbuf)] + (ctx->rxbuf[(ctx->rxpos + 2) % sizeof(ctx->rxbuf)] << 8);
+          }
+          uint8_t d[8];
+          for(int i = 0; i < nb; i++) {
+            d[i] = ctx->rxbuf[(ctx->rxpos + len + i) % sizeof(ctx->rxbuf)];
+          }
+          lbp_mem_write(ctx->slave, sizeof(ctx->slave), ctx->address, d, nb);
+          //SSLBP waits for a reply to every write: the crc of no data, one
+          //0x00 (as shared/lbp_dev.c). Without it the card timed out (local
+          //error 3) and hm2 took the parameter write as failed (DEBUGNOTES
+          //2026-12-03)
+          ctx->txbuf[0] = 0x00;
+          send(ctx, 1, 0);
+          //update globals
+          float tmp;
+          memcpy(&tmp, &ctx->slave[scale_address], 4);
+          PIN(scale) = tmp;
+          if(ctx->lbp.ai) {  //auto increment ctx->address by datasize
+            ctx->address += nb;
+          }
         }
+        ctx->rxpos += len + nb + 1;
       }
     } else {
       //TODO: handle unkown packet

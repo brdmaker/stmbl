@@ -32,9 +32,13 @@ Entry format:
   num_remotes (past the array) on every start/stop. Its errors were
   overwritten by the next state3. (2) stmbl: remote writes (CT_RW, wr=1) were
   stored but never answered; local writes answer one 0x00 byte without CRC.
-- Fix:      hm2: loop over num_instances; wait() takes a channel mask; the
+- Fix:      hm2: allocate the instance array for md->instances (first done
+  by limiting the loop to num_instances: that brought back LinuxCNC #1747,
+  port 1's pins stayed smart-serial, 18 sserial.01.* params; the loop is
+  where an unused port's pins go back to GPIO); wait() takes a channel mask; the
   error path breaks to case 100; the float compare uses 64 bits; the 32-bit
-  LBP_FLOAT is read into a float; the num_confs bound (fork 2.9.10 da17ad5ccf; report in
+  LBP_FLOAT is read into a float; the num_confs bound; cleanup() started at
+  instance 1, now 0 (fork 2.9.10 da17ad5ccf, c22682b8d4; report in
   brdmot docs/upstream/linuxcnc-hm2-sserial-param-write.md). stmbl: the remote
   write sends the same one-byte ack. Test: hwtest/suite lcnc
   `smart-serial parameter: hm2's stbl scale reaches the drive, and back`
@@ -47,6 +51,24 @@ Entry format:
   where the machine had just faulted, this test's port restart under
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
+
+## 2026-12-03  sserial: LBP RW requests read past slave[] and stored writes unchecked
+- Area:     src/comps/sserial.c (CT_RW read / write); shared/lbp_mem.h
+- Status:   Fixed
+- Symptom:  found reading the code next to the write-ack fix, not seen on the bench.
+- Cause:    a read copied 1 << ds bytes from slave[address] for any 16-bit address
+  (the bound check was commented out, "causes timeouts": it then sent no
+  reply); slave[] is ~440 bytes at the end of the port's ctx, so a corrupted
+  address could read up to 64 KB past it (a bus fault past SRAM). Neither
+  reads nor writes had their CRC checked (only process data did), so a
+  corrupted write was stored, and since the ack fix also acknowledged.
+  A write ending on the last byte was refused (`<` for `<=`). The bootloader's
+  shared/lbp_dev.c already did all of it right.
+- Fix:      as lbp_dev.c: RW requests with a bad CRC get no reply and count
+  in sserial0.crc_error; reads past the table answer zeros; both through
+  shared/lbp_mem.h (also used by lbp_dev.c). Test: host/tests/test_lbp_mem.c
+  (make -C host check); the old `<` fails its last-byte cases. Bench: hm2
+  discovery, 20/20 scale writes, crc_error 0.
 
 ## 2026-12-02  faults phase on the bench: 3 of 6 fail where the simulator passes
 - Area:    `src/comps/hv.c` (rx), hm2 smart-serial restart / `linrev`, `hwtest/burnin/stmbl.hal` (E-stop chain); `hwtest/suite` faults

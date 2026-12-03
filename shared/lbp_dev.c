@@ -3,6 +3,7 @@
  */
 #include "lbp_dev.h"
 #include "crc8.h"
+#include "lbp_mem.h"
 #include <string.h>
 
 #define CT_RW 1
@@ -66,9 +67,7 @@ static void mem_read(lbpd_t *d, uint16_t a, uint8_t *out, int n) {
   if(d->flash && lbpf_mem_read(d->flash, a, out, n)) {
     return;
   }
-  for(int i = 0; i < n; i++) {
-    out[i] = (uint32_t)(a + i) < d->mem_size ? d->mem[a + i] : 0;
-  }
+  lbp_mem_read(d->mem, d->mem_size, a, out, n);
 }
 
 static void handle(lbpd_t *d, int n) {
