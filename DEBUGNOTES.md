@@ -48,7 +48,19 @@ Entry format:
   its command too, then the soft limit. Under plain HAL the restart had no
   failed transfers and pos_fb stayed right (brdmot tools/bench/
   sserial_restart.sh); in LinuxCNC (cmd_link, sampled with brdmot
-  tools/bench/lcnc_sample.sh) it jumped. Fix belongs in hm2 (open).
+  tools/bench/lcnc_sample.sh) it jumped. Sampling the port state showed
+  the exact case: the first cycle in state 3 after the restart reads the
+  data registers before any process-data DoIt: they hold the setup
+  exchange, pos_fb, vel_fb and current all garbage, fault-count 0 (no
+  failed-transfer bit). Fixed in LinuxCNC, brdmaker/linuxcnc branch 2.9.10
+  43c78681b1 (hm2 sserial: pd_ready; also skip an unfinished DoIt and a
+  failed channel). The bench Pi runs hostmot2.so and hm2_spix.so built
+  from it (/usr/lib/linuxcnc/modules, the package's kept as
+  *.so.pkg-2.9.10; a package upgrade overwrites them). Bench: faults
+  cmd_link passes (link back: drive stayed off, amplifier fault). No
+  automated test in LinuxCNC (hm2 hardware); stmbl's cmd_link is the test.
+  Left: the link restart itself can push the drive's rt over 200 us
+  (RT_TOO_LONG, below) when cmd_link runs after the others.
   (3) estop: the test read task_state at once; now it waits up to 2 s.
   Then the real cause: the bench chain (estop_latch, ok-out =>
   emc-enable-in) never saw a software E-stop: user-enable-out wasn't in
