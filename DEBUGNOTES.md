@@ -39,7 +39,8 @@ Entry format:
   error path breaks to case 100; the float compare uses 64 bits; the 32-bit
   LBP_FLOAT is read into a float; the num_confs bound; cleanup() started at
   instance 1, now 0 (fork 2.9.10 da17ad5ccf, c22682b8d4; report in
-  brdmot docs/upstream/linuxcnc-hm2-sserial-param-write.md). stmbl: the remote
+  brdmot docs/upstream/linuxcnc-hm2/, one issue per bug, each checked
+  on master 412091e3c2 with a fix branch hm2-sserial-* / hm2-spix-unregister). stmbl: the remote
   write sends the same one-byte ack. Test: hwtest/suite lcnc
   `smart-serial parameter: hm2's stbl scale reaches the drive, and back`
   (fails with the package hostmot2.so: 0.25 not at the drive). The firmware
@@ -51,6 +52,21 @@ Entry format:
   where the machine had just faulted, this test's port restart under
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
+
+## 2026-12-03  sserial: pos_fb reads 0.000 for a whole run after a slow port start
+- Area:     src/comps/sserial.c / the drive's process data after a link restart
+- Status:   Open
+- Symptom:  halrun on LinuxCNC master (and with the hm2 fixes), drive disabled at
+  -1.846 rad: after some port restarts whose start took 7-18 servo cycles in
+  state 2 (normally 2), hm2's pos_fb read 0.000 for that whole running period
+  (~2 s), vel_fb 0; the next restart was normal again. Seen in 3 of ~30
+  restarts, with and without the hm2 fixes. Real values from the drive (hm2's
+  new skips would keep the old value).
+- Cause:    not known. Suspects: what the drive sends right after a slow
+  start (process data before its pos_fb source is linked again, index_clear?).
+- Fix:      -. Reproduce: brdmot tools/bench/sserial_sample.sh (restarts with a
+  sampler on pos_fb and port_state; it prints state 2's length per restart);
+  watch sserial0.pos_fb and linrev0 on the drive meanwhile.
 
 ## 2026-12-03  sserial: LBP RW requests read past slave[] and stored writes unchecked
 - Area:     src/comps/sserial.c (CT_RW read / write); shared/lbp_mem.h
