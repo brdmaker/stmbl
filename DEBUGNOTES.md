@@ -39,11 +39,27 @@ Entry format:
   reply isn't taken again" (doesn't build without). Bench: hv0.fault 9
   during a drop_link, and faults hv_timeout passes (HV_TIMEOUT_ERROR,
   stopped in 20 ms, 0.1 mm); mot_fb, ferror, encmon still pass.
-  Open: (2) a bench test: port stop/start logging LinuxCNC's position and
-  linrev0's rev; (3) check the chain and the test's timing.
-  Also seen: right after a hw run, two run_hwtest.sh starts exited at once
-  (empty linuxcnc.log); a manual `linuxcnc stmbl.ini` in the run's lcnc/
-  ran, and the runner worked after it. Cause not found (a leftover lock?).
+  (2) 2026-12-03, found: not the drive. LinuxCNC's hm2 driver
+  (src/hal/drivers/mesa-hostmot2/sserial.c, hm2_sserial_process_tram_read)
+  copies a running channel's data into its pins without checking the
+  channel's failed-transfer bit (the write path does). When the port restarts
+  its first transfers fail ("local error 13 Communication error") and
+  stbl.0.0.pos_fb got 9.7e32 (0x763F651B): LinuxCNC took it as the position,
+  its command too, then the soft limit. Under plain HAL the restart had no
+  failed transfers and pos_fb stayed right (brdmot tools/bench/
+  sserial_restart.sh); in LinuxCNC (cmd_link, sampled with brdmot
+  tools/bench/lcnc_sample.sh) it jumped. Fix belongs in hm2 (open).
+  (3) estop: the test read task_state at once; now it waits up to 2 s.
+  Not yet rerun on the bench (below).
+  The "runner starts exited at once" flake: the drive was in RT_TOO_LONG
+  (rt 198.7 us of 200, its HAL stopped, frt too: sserial frozen at
+  connected 1, answering nothing), so hm2 found no remote and stmbl.hal
+  failed at `net xposcmd` ("Pin hm2_7c81.0.stbl.0.0.pos_cmd does not
+  exist", in ~/linuxcnc_debug.txt: the linuxcnc script sends its output to
+  /tmp files it deletes). The rt has ~40 us of margin at rest with the
+  sserial config and the Yaskawa encoder (160 us avg); the link restarts and
+  test traffic pushed it over. Open: the rt budget (sim0, only for com_test,
+  11 us in every pid-template drive; yaskawa_abs 39-51 us; adc0 39 us).
 
 ## 2026-12-02  hwtest ebrake assumed enc_fb0: wrong on the yaskawa_abs bench
 - Area:    `hwtest/suite/hwtest.py` (ebrake_case)

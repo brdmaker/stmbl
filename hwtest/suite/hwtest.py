@@ -1800,7 +1800,10 @@ class Estop(FaultCase):
         return "LinuxCNC E-stop"
 
     def persist(self):
-        need(self.L.poll().task_state == self.L.lc.STATE_ESTOP, "LinuxCNC not in E-stop")
+        # the task takes a few servo cycles to report it (the bench: not at the
+        # first poll; the sim was fast enough)
+        need(self.L.wait(lambda s: s.task_state == self.L.lc.STATE_ESTOP, 2.0),
+             "LinuxCNC not in E-stop (task_state %s)" % self.L.poll().task_state)
         # machine on refused in E-stop (no reset): the drive stays off
         return refuse_check(self.ctx, self.L, None, reset=False)
 
