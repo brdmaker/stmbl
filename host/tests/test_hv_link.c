@@ -50,6 +50,44 @@ int main(void) {
     hv_verify_word(&v, i, 0x08004000 + 4 * i, 0, img, 0);
   }
   ok(v.bad == 108 && v.addr[HV_VERIFY_LIST - 1] == 0x08004000 + 4 * (HV_VERIFY_LIST - 1), "many differences: counted, the first 8 listed");
+
+  // the reply buffer parsed once (hwtest faults hv_timeout on the bench,
+  // 2026-12-02): hv0's tick as in src/comps/hv.c: a whole reply in the buffer
+  // and not yet taken resets the timeout, HV_TIMEOUT_ERROR above 2 ticks; a
+  // request sent re-arms the RX DMA. With drop_link nothing is sent, and the
+  // last reply stays whole in the buffer.
+  {
+    hv_rx_t rx = {0};
+    int timeout = 0, faulted = 0, whole = 0, first_fault = -1;
+    for(int tick = 0; tick < 40; tick++) {
+      int send = tick < 10 || tick >= 20;  // ticks 10..19: drop_link
+      if(whole && hv_rx_take(&rx)) {
+        timeout = 0;
+      }
+      if(timeout > 2) {
+        faulted = 1;
+        if(first_fault < 0) {
+          first_fault = tick;
+        }
+      }
+      timeout++;
+      if(tick == 9) {
+        ok(!faulted, "replies every tick: no timeout");
+      }
+      if(send) {
+        hv_rx_armed(&rx);
+        whole = 1;  // the F3 answers by the next tick
+      }
+      if(tick == 19) {
+        ok(faulted && first_fault >= 12 && first_fault <= 13,
+           "drop_link: the stale reply isn't taken again: HV_TIMEOUT_ERROR from the 3rd tick on");
+      }
+    }
+    ok(timeout <= 1, "replies again after the drop: the timeout runs no more");
+    hv_rx_t r2 = {0};
+    hv_rx_armed(&r2);
+    ok(hv_rx_take(&r2) == 1 && hv_rx_take(&r2) == 0, "one reply, taken once");
+  }
   printf("1..%d\n", n);
   return fails != 0;
 }

@@ -127,6 +127,7 @@ static uint32_t send_verify;
 static volatile uint32_t verify_refused;
 static volatile hv_verify_t verify;
 static hv_link_t hv_link;
+static hv_rx_t hv_rx;  // the reply buffer parsed once (shared/hv_link.h)
 
 extern uint8_t _binary_obj_hvf3_hvf3_bin_start;
 extern uint8_t _binary_obj_hvf3_hvf3_bin_size;
@@ -275,7 +276,9 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
 
   if(dma_count >= sizeof(stmbl_talk_header_t)) {
     // PIN(value) = 0.5;
-    if(dma_count >= sizeof(stmbl_talk_header_t) + ctx->from_hv.packet_from_hv.header.len * 4) {
+    // a whole packet, and one we haven't parsed yet: a stale one would reset
+    // the timeout forever (shared/hv_link.h)
+    if(dma_count >= sizeof(stmbl_talk_header_t) + ctx->from_hv.packet_from_hv.header.len * 4 && hv_rx_take(&hv_rx)) {
       PIN(value) = 0.75;
 
       CRC_ResetDR();
@@ -659,6 +662,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
     DMA_Cmd(UART_DRV_RX_DMA, DISABLE);
     DMA_ClearFlag(UART_DRV_RX_DMA, UART_DRV_RX_DMA_TCIF);
     DMA_Cmd(UART_DRV_RX_DMA, ENABLE);
+    hv_rx_armed(&hv_rx);
   }
 
 

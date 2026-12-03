@@ -33,9 +33,17 @@ Entry format:
   (3) estop: the bench chain goes through estop_latch (watchdog fault-in), the
   sim's has none; right after the software E-stop LinuxCNC wasn't in
   STATE_ESTOP (the chain, or the check reads too early). Machine off 0.16 s.
-- Fix:     Open. (1) parse each reply once (host test of the logic, as
-  shared/hv_link.h); (2) a bench test: port stop/start logging LinuxCNC's
-  position and linrev0's rev; (3) check the chain and the test's timing.
+- Fix:     (1) Fixed 2026-12-03: hv0 parses each reply once
+  (hv_rx_armed() when a request goes out, hv_rx_take() on a whole packet;
+  shared/hv_link.h). Test: host/tests/test_hv_link.c "drop_link: the stale
+  reply isn't taken again" (doesn't build without). Bench: hv0.fault 9
+  during a drop_link, and faults hv_timeout passes (HV_TIMEOUT_ERROR,
+  stopped in 20 ms, 0.1 mm); mot_fb, ferror, encmon still pass.
+  Open: (2) a bench test: port stop/start logging LinuxCNC's position and
+  linrev0's rev; (3) check the chain and the test's timing.
+  Also seen: right after a hw run, two run_hwtest.sh starts exited at once
+  (empty linuxcnc.log); a manual `linuxcnc stmbl.ini` in the run's lcnc/
+  ran, and the runner worked after it. Cause not found (a leftover lock?).
 
 ## 2026-12-02  hwtest ebrake assumed enc_fb0: wrong on the yaskawa_abs bench
 - Area:    `hwtest/suite/hwtest.py` (ebrake_case)

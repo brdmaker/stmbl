@@ -41,6 +41,29 @@ static inline int hv_link_fault(hv_link_t *l, int f3_fault, int en, int timeout_
   return l->err ? timeout_code : 0;
 }
 
+// The reply buffer is parsed once. hv0 re-arms its RX DMA only when it sends;
+// a tick that sent nothing (drop_link, a send-once-and-listen state) found the
+// last reply still whole in the buffer, its CRC good, and took it again every
+// tick: ctx->timeout never ran, so a dead link never raised HV_TIMEOUT_ERROR,
+// and the F4 went on with the F3's old fault, currents and bus voltage
+// (hwtest faults hv_timeout on the bench, 2026-12-02; the simulator's hv0 is
+// a model and got no answers, so it passed there).
+typedef struct {
+  int fresh;  // a request went out (the RX DMA re-armed) and its reply isn't taken yet
+} hv_rx_t;
+
+// a request sent, the RX DMA re-armed: one reply may come
+static inline void hv_rx_armed(hv_rx_t *r) {
+  r->fresh = 1;
+}
+
+// a whole packet in the buffer: 1 to parse it, once
+static inline int hv_rx_take(hv_rx_t *r) {
+  int f   = r->fresh;
+  r->fresh = 0;
+  return f;
+}
+
 // hv_verify: the F3 app area read back from its bootloader, compared with
 // the image the F4 carries, plus HV_VERIFY_EXTRA words past its end that an
 // erased area holds as 0xFFFFFFFF.
