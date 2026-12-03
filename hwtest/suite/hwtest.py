@@ -1104,6 +1104,37 @@ def t_host_timing(ctx):
         us(vals[board + ".read.tmax"]), us(vals[board + ".write.time"]), us(vals[board + ".write.tmax"]))
 
 
+@test("lcnc", "smart-serial parameter: hm2's stbl scale reaches the drive, and back", targets=("hw",))
+def t_sserial_param(ctx):
+    # hm2 writes changed remote parameters when the port starts. A new value
+    # failed with LinuxCNC's hm2 (the remote's params overwritten while it
+    # probed the second port), and the value back failed with the drive not
+    # acknowledging remote writes (hm2 kept the first write as failed, so
+    # the old value looked unchanged and was not sent). DEBUGNOTES 2026-12-03
+    L = lcnc(ctx)
+    L.off()
+    need(L.wait(lambda s: s.task_state != L.lc.STATE_ON, 5), "machine did not switch off")
+    b = board(ctx)
+    par, run = ctx.a.prefix + "scale", b + ".sserial.port-0.run"
+    orig = L.hal.get_value(par)
+    got = []
+    try:
+        for v in (orig + 0.25, orig):
+            halsetp(par, v)
+            halsetp(run, 0)
+            time.sleep(1.0)
+            halsetp(run, 1)
+            time.sleep(3.0)
+            got.append((v, ctx.pins(ctx.a.usb, "sserial0.scale").get("sserial0.scale")))
+    finally:
+        halsetp(par, orig)
+    msgs = L.drive_errors()
+    bad = [(v, d) for v, d in got if d is None or abs(d - v) > 1e-6]
+    need(not bad, "drive's sserial0.scale after the write: %r (LinuxCNC: %s)" % (bad, msgs))
+    need(not [m for m in msgs if re.search("sserial|smart serial", m, re.I)], "LinuxCNC: %s" % msgs)
+    return "scale %g -> %g -> %g at the drive" % (orig, got[0][1], got[1][1])
+
+
 @test("lcnc", "end: machine off disables the drive; no reboot, no crash, config unchanged")
 def t_end(ctx):
     L = lcnc(ctx)

@@ -16,6 +16,38 @@ Entry format:
 
 ---
 
+## 2026-12-03  hm2's stbl `scale` parameter never reached the drive (two bugs, LinuxCNC and here)
+- Area:     LinuxCNC hm2 sserial.c (brdmaker/linuxcnc 2.9.10); src/comps/sserial.c (LBP remote write)
+- Status:   Fixed
+- Symptom:  `setp hm2_7c81.0.stbl.0.0.scale 0.1` plus a port restart left the
+  drive's sserial0.scale unchanged, silently. With the hm2 fix: the value
+  arrived, but hm2 reported `Error after doit clear` / `Problem found writing
+  sserial parameter scale` (CS 0x00402008: local errors 3 Timeout, 13), so a
+  write back to the old value was skipped.
+- Cause:    (1) hm2: the instance array is hal_malloc'd for num_sserials (1 with
+  `sserial_port_0=` only) but the probe loop runs over md->instances (2 on the
+  7C81). Instance 1's fields are written over the next block, the remote's
+  params[]: params[0].type 0x10 -> 0, so update_params skips it.
+  hm2_sserial_wait() tested `(1 < remotes[r_index].index)`, with r_index ==
+  num_remotes (past the array) on every start/stop. Its errors were
+  overwritten by the next state3. (2) stmbl: remote writes (CT_RW, wr=1) were
+  stored but never answered; local writes answer one 0x00 byte without CRC.
+- Fix:      hm2: loop over num_instances; wait() takes a channel mask; the
+  error path breaks to case 100; the float compare uses 64 bits; the 32-bit
+  LBP_FLOAT is read into a float; the num_confs bound (fork 2.9.10 da17ad5ccf; report in
+  brdmot docs/upstream/linuxcnc-hm2-sserial-param-write.md). stmbl: the remote
+  write sends the same one-byte ack. Test: hwtest/suite lcnc
+  `smart-serial parameter: hm2's stbl scale reaches the drive, and back`
+  (fails with the package hostmot2.so: 0.25 not at the drive). The firmware
+  half was shown by hand before the fix (0.1 arrived, the write back to 0 was
+  skipped). No host test: the LBP parser is the DMA component on the F4.
+  Bench 12-03 with both fixes (HWTEST_MAX_VEL=300, this SGMAH's speed; at
+  500 the motion cases stop on a following error with either hm2): lcnc
+  16/17 (rt load 196.9 us of 200, the open rt budget), faults 6/6. In a run
+  where the machine had just faulted, this test's port restart under
+  LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
+  `Error after doit clear`): the same open rt budget as cmd_link's restart.
+
 ## 2026-12-02  faults phase on the bench: 3 of 6 fail where the simulator passes
 - Area:    `src/comps/hv.c` (rx), hm2 smart-serial restart / `linrev`, `hwtest/burnin/stmbl.hal` (E-stop chain); `hwtest/suite` faults
 - Status:  Open

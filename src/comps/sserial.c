@@ -758,6 +758,11 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
           }
         }
         ctx->rxpos += (1 << ctx->lbp.ds) + 1;
+        //the write is acknowledged like a local write: one byte, no crc.
+        //Without it the card's SSLBP times out (local error 3, Timeout)
+        //and hm2 reports the parameter write as failed (DEBUGNOTES 2026-12-03)
+        ctx->txbuf[0] = 0x00;
+        send(ctx, 1, 0);
         //update globals
         float tmp;
         memcpy(&tmp, &ctx->slave[scale_address], 4);
