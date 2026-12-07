@@ -67,9 +67,77 @@ Entry format:
 - Fix:      -. Next: loop the case (--only hv_timeout) with fault0.last_fault
   and hv0.fw_version captured on the scope at the link's return.
 
+## 2026-12-07  rt 196-198 us of 200 under LinuxCNC: the Yaskawa decode moved out of rt
+- Area:     src/comps/yaskawa_abs.c (decode interrupt), Makefile (rt objects -O2), src/comps/hv.c
+- Status:   Fixed
+- Symptom:  rt 160 us average, 196-198 us at most under LinuxCNC motion (the
+  hwtest "rt load" case failed in every run; a smart-serial restart, or
+  sserial0.reply_mode 0 at runtime, gave RT_TOO_LONG: 208.6 us).
+- Cause:    yaskawa_abs0 was 46 us of it, 39 us the decode of the last reply
+  (the encoder off: rt 154 -> 108 us). The rest at -O1 (the firmware's
+  default) cost less than thought: -O2 for this config's rt objects gave
+  ~7 us (adc0 31.7 -> 27).
+- Fix:      the decode runs in a software interrupt below rt (HASH_RNG's
+  vector, priority 4) in rt's idle time: pended by the turnaround, it waits
+  for the reply's end (2 us without an edge after 16), decodes, publishes
+  with the request's number; rt takes it, else decodes inline (dec_late;
+  pin dec_irq = 0 for the old way). The same latency (the next rt took the
+  reply before too). Two findings on the way: (1) waiting by polling
+  DMA1 NDTR and TIM4 CNT back to back delayed the capture DMA: 9-15 frame
+  errors in 311 000 polls against 0, so the wait is timed by SysTick and
+  looks at NDTR once a microsecond (0 against 0 then); (2) the line makes
+  one last edge > 2 us after the closing flag (6 % of polls): a good frame
+  with up to 4 trailing edges stands, anything else is decoded again in
+  rt. Also -O2 -fno-math-errno for the rt objects (+360 bytes), which
+  showed the HV image's start declared as one byte and read past
+  (-Warray-bounds): now an array. Bench: rt 114 us average, 156 us at
+  most under LinuxCNC motion; hwtest lcnc 17/17 (the rt load case passes
+  for the first time), faults 6/6; 14 frame errors in 3.4 million polls.
+  With tx_delay 48 (the entry above) the reply ends ~6 us later, and under
+  LinuxCNC with the drive enabled the interrupt sometimes hasn't finished
+  when the next rt starts: 1535 inline decodes in 2.09 million polls
+  (0.07 %, late_seq), rt max 181 us; lcnc 17/17, faults 6/6 again. Less
+  headroom than at 42, for the encoder's sake; decoding while the reply
+  comes in would win the rest back.
+  Test: hwtest/suite lcnc "rt load under LinuxCNC" (hardware: interrupt
+  timing, nothing the host simulator runs).
+  Flash: the image is 456 608 of the 458 752 bytes the 448K area holds
+  (the HV firmware inside is 112 KB): ~2 KB left. The next growth needs
+  space found first.
+
+## 2026-12-07  yaskawa_abs0.tx_delay 42 -> 48: the good window moved with the decode out of rt
+- Area:     conf/template/yaskawa_abs_fb0.txt, src/comps/yaskawa_abs.c
+- Status:   Fixed (the value); Open (why whole ranges fail)
+- Symptom:  after the decode moved out of rt: 13-54 "no reply" polls (0 edges)
+  per 40 smart-serial stop/start cycles at tx_delay 42, against 0-1 with
+  the decode in rt; at steady state 0 either way.
+- Cause:    where the request sits in the rt cycle matters, in either mode:
+  per 40 stop/start cycles (stopped / running, noreply): 0 us 0/0 (brdmot tools/bench/yab_linkcycle.sh; but 298
+  frame errors stopped), 20 us 11165/30192, 25 27258/9289, 30
+  110569/116465, 35 563/1328, 40 0/16, 45 0/0, 50 0/0, 55 0/2, 60
+  464/4707; decode in rt: 20 us 115/216, 60 24148/23217. The turnaround
+  always happened (no_turn 0): the encoder didn't answer, or nothing came
+  in. What in rt spoils those windows is not found; 42 sat near an edge
+  once rt got shorter.
+- Fix:      48 us. LinuxCNC soak, 2 cycles each (brdmot tools/bench/
+  yab_delaysweep.sh): 40 us 261 bad of 393 000, 45 6, 48 0, 50 0; 40
+  stop/start cycles at 48: 1 frame error. Pins no_turn, late_seq, late_n
+  and late_dn count the decode's fallbacks and their reasons.
+
+## 2026-12-07  sserial: index_out taken from a process-data frame with a bad CRC
+- Area:     src/comps/sserial.c (process-data RPC)
+- Status:   Fixed
+- Symptom:  found reading the code, not seen on the bench.
+- Cause:    PIN(index_out) (to idx_home0.index_en) was set from the frame's
+  bytes before the CRC check; every other output pin waits for crc_ok. A
+  corrupted frame could arm an index homing.
+- Fix:      only from a frame with a good CRC. No automated test: the parser
+  is the F4's DMA component (no host build), and a hardware test would
+  need a card that sends a bad CRC with the index bit set.
+
 ## 2026-12-07  hm2 at load sometimes finds no remote on the drive's port (LinuxCNC then fails to start)
-- Area:     the smart-serial probe at hostmot2 load (hm2_sserial_parse_md) / the drive's LBP replies in setup mode
-- Status:   Open
+- Area:     src/comps/sserial.c frt_func (the link timeout, reply_mode 1), shared/sserial_sync.h
+- Status:   Fixed
 - Symptom:  now and then hm2 loads without the stbl remote: no `Board
   hm2_7c81.0.stbl.0.0 ...` line, no error; LinuxCNC stops at the first net
   to it (`./stmbl.hal:15: Pin 'hm2_7c81.0.stbl.0.0.pos_cmd' does not exist`,
@@ -77,25 +145,45 @@ Entry format:
   4 times in 94 loads on 2026-12-07 (hm2_spix without the unregister fix
   1/41, with it 3/53 incl. one LinuxCNC start: the same thing), mostly right after USB
   console traffic (servoterm-cli, drvget.py), HAL_OK2 on the drive.
-- Cause:    not known: the drive didn't answer the setup-mode start (user2,
-  the parameter discovery word, read 0, so hm2 took the channel as empty).
-- Fix:      -. Next: log the drive's sserial0 crc_error / rx counters around
-  a miss; time from hm2's 0xF00 start to the drive's first reply.
+- Cause:    the drive didn't answer a request of the probe (user2, the
+  parameter discovery word, read 0, so hm2 took the channel as empty). On a
+  timed-out link (idle > 5 ms: every probe) the frt drops the receive buffer
+  (rxpos = bufferpos), and it read the DMA position twice: once for the
+  alive check, again for the drop. Bytes that came in between (a few
+  hundred ns of every 50 us frt period) were dropped unseen: a new
+  request's first bytes. The rest parsed misaligned, no reply.
+  reply_mode 0 can't be compared on this config: it overran rt (below).
+- Fix:      mode 1 drops only up to what the alive check saw
+  (sserial_timeout_rxpos, shared/sserial_sync.h); mode 0 as before.
+  Bench: 0 of 200 probes missed (before 3 of 50, the same conditions:
+  `hal` over USB before each). Tests: host test_adc_sum (the rule; fails
+  with the old one), hwtest/timing/sserial_discovery.sh with CONSOLE=1 and
+  N=200 (hardware; one load is ~4 s).
 
 ## 2026-12-03  sserial: pos_fb reads 0.000 for a whole run after a slow port start
 - Area:     src/comps/sserial.c / the drive's process data after a link restart
-- Status:   Open
+- Status:   Open (not seen since the fixes of 2026-12-07: 0 in 210 restarts)
 - Symptom:  halrun on LinuxCNC master (and with the hm2 fixes), drive disabled at
   -1.846 rad: after some port restarts whose start took 7-18 servo cycles in
   state 2 (normally 2), hm2's pos_fb read 0.000 for that whole running period
   (~2 s), vel_fb 0; the next restart was normal again. Seen in 3 of ~30
   restarts, with and without the hm2 fixes. Real values from the drive (hm2's
   new skips would keep the old value).
-- Cause:    not known. Suspects: what the drive sends right after a slow
-  start (process data before its pos_fb source is linked again, index_clear?).
-- Fix:      -. Reproduce: brdmot tools/bench/sserial_sample.sh (restarts with a
-  sampler on pos_fb and port_state; it prints state 2's length per restart);
-  watch sserial0.pos_fb and linrev0 on the drive meanwhile.
+- Cause:    not proven. Exactly 0.000 needs linrev0's input and revolutions
+  at 0: fb_switch0 with no motor feedback. Every zero run followed a slow
+  start, which is what the probe race (2026-12-07 "hm2 at load sometimes
+  finds no remote") causes: a request's first bytes dropped, the card
+  retrying. And the encoder does lose replies around smart-serial
+  transitions, depending on where the request sits in the rt cycle
+  (yaskawa_abs0.tx_delay: whole ranges of it lose most replies, 2026-12-07
+  "tx_delay"). A start that left the request in such a window for a whole
+  run fits the symptom; not caught in the act.
+- Fix:      the probe race and the tx_delay window (2026-12-07 entries); since
+  them 0 zero runs in 210 port restarts (sserial_zerofb.sh, 60 + 150; before
+  3 in about 30). If it comes back: brdmot tools/bench/sserial_zerofb.sh
+  catches one and reads the drive's pins on that path (fb_switch0.mot_state,
+  yaskawa_abs0.state, linrev0, idx_home0) while it lasts, and counts the
+  encoder's bad polls between restarts.
 
 ## 2026-12-03  sserial: LBP RW requests read past slave[] and stored writes unchecked
 - Area:     src/comps/sserial.c (CT_RW read / write); shared/lbp_mem.h

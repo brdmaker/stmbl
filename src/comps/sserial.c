@@ -682,8 +682,12 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
           ctx->data_in.con_fb = sscon_frame(&sscon0, ctx->data_out.con_cmd);
         }
 
-        //set bidirectional pins
-        PIN(index_out)       = ctx->data_out.index_enable;
+        //set bidirectional pins: index_out only from a valid request, as
+        //every other output pin (a frame with a bad CRC armed idx_home, an
+        //index homing from garbage; found reading the code 2026-12-07)
+        if(crc_ok) {
+          PIN(index_out) = ctx->data_out.index_enable;
+        }
         ctx->data_in.index_enable = (PIN(index_clear) > 0) ? 0 : ctx->data_out.index_enable;
 
         //copy input pins to tx buffer
@@ -847,14 +851,14 @@ static void frt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
     NVIC_SetPendingIRQ(ctx->hw->rx_irq);
   }
   ctx->last_bufferpos = bufferpos;
-  bufferpos           = rx_bufferpos(ctx);
 
   if(ctx->timeout > PIN(timeout)) {  //TODO: clamping
     if(ctx->port == 0 && PIN(connected) > 0) {  //the link went away: the console's other side restarts
       sscon_reset(&sscon0);
     }
     link_lost(pins);
-    ctx->rxpos = bufferpos;
+    // mode 1: only up to what the alive check saw (shared/sserial_sync.h)
+    ctx->rxpos = sserial_timeout_rxpos(ctx->reply_irq, bufferpos, rx_bufferpos(ctx));
   } else {
     PIN(connected) = 1;
     PIN(error)     = 0;

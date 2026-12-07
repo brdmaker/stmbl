@@ -337,6 +337,17 @@ $(OBJDIR)/shared/commands.o: inc/commandslist.h
 $(OBJDIR)/shared/fanuc1p.o $(OBJDIR)/shared/fanuc_tw.o $(OBJDIR)/src/comps/fanuc_tw.o: OPT = -O3
 # the same for the Yaskawa decoder (yaskawa_abs), every rt cycle too
 $(OBJDIR)/shared/yaskawa_abs.o $(OBJDIR)/src/comps/yaskawa_abs.o: OPT = -O3
+# the rest of a servo config's rt (and the HAL core that runs it) at -O2, with
+# sqrtf as the FPU's vsqrt: rt was ~160 us average, 196-198 us at most of
+# the 200 (RT_TOO_LONG on a smart-serial restart, DEBUGNOTES 2026-12-07).
+# Not the whole firmware: the image is ~3.5 KB short of the 448K area
+RT_OBJS = $(addprefix $(OBJDIR)/, shared/hal.o src/comps/hv.o src/comps/adc.o src/comps/hw/io4.o \
+  src/comps/sserial.o shared/comps/fault.o shared/comps/pmsm_ttc.o shared/comps/pid.o \
+  shared/comps/fb_switch.o shared/comps/vel.o shared/comps/vel_int.o shared/comps/qstop.o \
+  shared/comps/encmon.o shared/comps/dbrake.o shared/comps/sim.o shared/comps/iit.o \
+  shared/comps/pe.o shared/comps/mtemp.o shared/comps/linrev.o shared/comps/idx_home.o \
+  shared/comps/rev.o shared/comps/reslimit.o)
+$(RT_OBJS): OPT = -O2 -fno-math-errno -fbuiltin
 
 inc/commandslist.h: tools/create_cmd.py $(SOURCES) Makefile
 	@echo Generating commands list

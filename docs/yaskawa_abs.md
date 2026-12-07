@@ -52,12 +52,22 @@ Every rt cycle:
 1. The capture of the last reply stops.
 2. The next request goes out by DMA (TIM8 update writes GPIO BSRR words,
    ~14 µs).
-3. rt decodes the last reply meanwhile.
-4. When the request is out, the DMA interrupt (priority 1, above rt) turns
+3. When the request is out, the DMA interrupt (priority 0, above frt) turns
    the line around. TIM4 CH3 then captures the reply's edges into the other
-   of two buffers.
+   of two buffers. It also pends the decode.
+4. The decode runs in a software interrupt below rt (`HASH_RNG`'s vector,
+   priority 4), in rt's idle time. It waits for the reply's end (2 µs without
+   an edge, after at least 16), decodes, and publishes the result with the
+   request's number.
+5. The next rt takes that result if it belongs to the last request.
+   Otherwise (the interrupt didn't finish, or a dump is wanted) it decodes
+   the capture itself, as before 2026-12-07, and counts it in
+   `yaskawa_abs0.dec_late`. Set `yaskawa_abs0.dec_irq = 0` to always decode
+   in rt.
 
-So the position is the reply to the previous cycle's request.
+So the position is the reply to the previous cycle's request, in either
+mode. The decode in rt cost ~39 µs of its 200 (rt 154 → 114 µs average,
+196–198 → 156 µs at most under LinuxCNC).
 
 The decoder starts at the first long interval. By the time the drive
 listens, the preamble is mostly over: a capture began a bit or two before
@@ -134,13 +144,18 @@ reply's capture, its RX (USART1) on DMA2 like the request's chips. The rt
 loop runs in step with the smart-serial packets, so their transfers land at
 fixed points: a late capture loses an edge (put back by the decoder), a
 late request chip leaves the encoder silent. `yaskawa_abs0.tx_delay` (us,
-the template sets 42) starts the request later in the cycle, by a longer
+the template sets 48) starts the request later in the cycle, by a longer
 first TIM8 period (no CPU, no DMA traffic: idle chips through the DMA starved
 smart-serial's RX and gave CMD_ERROR). Swept on the SGMAH bench (2 soak
 cycles, ~393000 frames each, brdmot tools/bench/yab_delaysweep.sh):
 0 us 20 bad, 5-30 us 93-33654 bad (mostly no reply), 35 us 2, 40 and 45 us
-0, 50 us 1, 55 us 1790 (the reply too late for the next cycle). The window
-depends on the smart-serial timing: sweep again on another setup.
+0, 50 us 1, 55 us 1790 (the reply too late for the next cycle). With the
+decode out of rt (2026-12-07) the window moved: 40 us 261 bad, 45 us 6,
+48 and 50 us 0. Smart-serial stops and starts (40 each, brdmot
+tools/bench/yab_linkcycle.sh) lose replies in whole ranges too:
+25-35 us and 60 us most of them, 40-55 us almost none; 48 us 1 frame error.
+The window depends on the smart-serial timing and on what rt runs: sweep
+again on another setup or after rt changes.
 
 **encmon:** like `fanuc_tw`'s, the position is a cycle older than a
 resolver's. The setup wizard sets `encmon0.delay` to 0.00032, as for

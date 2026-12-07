@@ -37,3 +37,13 @@ static inline float sserial_sync_scale(uint32_t available, uint32_t goal, int re
 static inline int sserial_link_alive(int reply_irq, uint32_t bufferpos, uint32_t last_bufferpos) {
   return reply_irq && bufferpos != last_bufferpos;
 }
+
+// The link timed out: where the frt drops the receive buffer to. seen: the
+// DMA's position the alive check above looked at; now: read again. Mode 1:
+// seen. What came after it is a new request's start (the link was idle):
+// dropping up to now threw it away unseen, so it got no reply and hm2's
+// probe at load found no remote 4 of 94 times (DEBUGNOTES 2026-12-07).
+// Mode 0 (the frt parses, spinning): now, as before.
+static inline uint32_t sserial_timeout_rxpos(int reply_irq, uint32_t seen, uint32_t now) {
+  return reply_irq ? seen : now;
+}

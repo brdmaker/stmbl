@@ -129,7 +129,9 @@ static volatile hv_verify_t verify;
 static hv_link_t hv_link;
 static hv_rx_t hv_rx;  // the reply buffer parsed once (shared/hv_link.h)
 
-extern uint8_t _binary_obj_hvf3_hvf3_bin_start;
+// the embedded HV image (objcopy symbols): an array, not one byte, so that
+// reading into it is defined (-O2 warned: offset 392 into an object of size 1)
+extern const uint8_t _binary_obj_hvf3_hvf3_bin_start[];
 extern uint8_t _binary_obj_hvf3_hvf3_bin_size;
 extern uint8_t _binary_obj_hvf3_hvf3_bin_end;
 
@@ -150,7 +152,7 @@ static void nrt_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
 
   hv_fwver_init(&ctx->fwver);
   {  // the HV image's version_info sits at 0x188 in it, as in every stmbl image
-    volatile const version_info_t *hv_info = (void *)(&_binary_obj_hvf3_hvf3_bin_start + 0x188);
+    volatile const version_info_t *hv_info = (const void *)(_binary_obj_hvf3_hvf3_bin_start + 0x188);
     PIN(fw_image) = hv_info->fw_magic == STMBL_FW_MAGIC ? (float)hv_info->fw_version : 0.0;
   }
   PIN(fw_check)   = 1.0;
@@ -362,7 +364,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
           case SEND_APP:
             if(ctx->from_hv.packet_from_hv.header.slave_addr == 255 && ctx->from_hv.packet_from_hv.header.len == (sizeof(packet_bootloader_t) - sizeof(stmbl_talk_header_t)) / 4) {
               // from f3 bootloader
-              if(ctx->from_hv.packet_from_hv_bootloader.state == BOOTLOADER_STATE_OK && ctx->from_hv.packet_from_hv_bootloader.cmd == BOOTLOADER_OPCODE_WRITE && ctx->from_hv.packet_from_hv_bootloader.addr == 0x08004000 + ctx->addr * 4 && ctx->from_hv.packet_from_hv_bootloader.value == ((uint32_t *)&(_binary_obj_hvf3_hvf3_bin_start))[ctx->addr]) {
+              if(ctx->from_hv.packet_from_hv_bootloader.state == BOOTLOADER_STATE_OK && ctx->from_hv.packet_from_hv_bootloader.cmd == BOOTLOADER_OPCODE_WRITE && ctx->from_hv.packet_from_hv_bootloader.addr == 0x08004000 + ctx->addr * 4 && ctx->from_hv.packet_from_hv_bootloader.value == ((const uint32_t *)_binary_obj_hvf3_hvf3_bin_start)[ctx->addr]) {
                 ctx->timeout = 0;
                 ctx->addr++;
               }
@@ -399,7 +401,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
               if(ctx->from_hv.packet_from_hv_bootloader.state == BOOTLOADER_STATE_OK && ctx->from_hv.packet_from_hv_bootloader.cmd == BOOTLOADER_OPCODE_READ && ctx->from_hv.packet_from_hv_bootloader.addr == a) {
                 ctx->timeout = 0;
                 if(hv_verify_word((hv_verify_t *)&verify, ctx->addr, a, ctx->from_hv.packet_from_hv_bootloader.value,
-                                  (const uint32_t *)&_binary_obj_hvf3_hvf3_bin_start, ((uint32_t)&_binary_obj_hvf3_hvf3_bin_size) / 4)) {
+                                  (const uint32_t *)_binary_obj_hvf3_hvf3_bin_start, ((uint32_t)&_binary_obj_hvf3_hvf3_bin_size) / 4)) {
                   flash_state = FLASH_FAILED;  // it answered from its bootloader: it is still there
                 }
                 ctx->addr++;
@@ -544,7 +546,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
       ctx->to_hv.packet_to_hv.header.flags.counter++;
       ctx->to_hv.packet_to_hv.header.len       = (sizeof(packet_bootloader_t) - sizeof(stmbl_talk_header_t)) / 4;
       ctx->to_hv.packet_to_hv_bootloader.addr  = 0x08004000 + ctx->addr * 4;
-      ctx->to_hv.packet_to_hv_bootloader.value = ((uint32_t *)&_binary_obj_hvf3_hvf3_bin_start)[ctx->addr];
+      ctx->to_hv.packet_to_hv_bootloader.value = ((const uint32_t *)_binary_obj_hvf3_hvf3_bin_start)[ctx->addr];
       ctx->to_hv.packet_to_hv_bootloader.cmd   = BOOTLOADER_OPCODE_WRITE;
 
       tx_size = sizeof(packet_bootloader_t);

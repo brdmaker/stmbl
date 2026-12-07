@@ -82,6 +82,9 @@ int main(void) {
   CHECK(sserial_link_alive(1, 40, 30), "mode 1: bytes since the last frt: alive");
   CHECK(!sserial_link_alive(1, 40, 40), "mode 1: nothing new: the timeout counts on");
   CHECK(!sserial_link_alive(0, 40, 30), "mode 0: the frt's parse resets it, as before");
+  // the link timed out, bytes 40..43 came in between the frt's two reads
+  CHECK(sserial_timeout_rxpos(1, 40, 44) == 40, "mode 1, timed out: a new request's first bytes are kept");
+  CHECK(sserial_timeout_rxpos(0, 40, 44) == 44, "mode 0, timed out: dropped up to now, as before");
   printf("test_adc_sum: %d/%d passed\n", checks - fails, checks);
   return fails ? 1 : 0;
 }

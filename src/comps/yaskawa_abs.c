@@ -9,11 +9,20 @@
  * Every rt cycle: the capture of the last reply is stopped, the next
  * request goes out on FB0's Z pair (TIM8 update -> DMA2 stream 1 ch 7
  * writes GPIO BSRR words, a chip of 125 ns, ~14 us; TX enable PD15), and
- * rt decodes the last reply meanwhile (Manchester at 4 Mbit/s from the
+ * the last reply is decoded (below; Manchester at 4 Mbit/s from the
  * edge times, HDLC flag and bit stuffing, CRC-16). When the request is out
  * the DMA's interrupt (priority 0, above frt) turns the line around and
  * TIM4 CH3 captures the reply's edges (DMA1 stream 7 ch 2) into the other
  * of two buffers. Bench (2026-11-10, pid and pmsm loaded): 47 us of rt.
+ *
+ * Decoding outside rt (dec_irq = 1, the default; 2026-12-07): the
+ * turnaround also pends a software interrupt below rt (HASH_RNG's vector,
+ * unused here, priority 4). It runs in rt's idle time, waits for the reply's
+ * end (no edge for 2 us), decodes, and publishes the result with the
+ * request's number. The next rt takes it if it belongs to the last request,
+ * else decodes inline as before (dec_late counts those). The latency is
+ * the same: the reply was always decoded by the next rt. rt was 46 us of
+ * this comp's 200 us cycle, 39 us of it the decode.
  * Load no other FB0 encoder comp with it.
  */
 #include "yaskawa_abs_comp.h"
@@ -70,12 +79,18 @@ HAL_PIN(req_crc);  // bench: > 0: a CRC-16 after the data bytes (0)
 // fixed time (smart-serial's TX DMA on the same controller as the capture,
 // 2026-12-01). 0..60
 HAL_PIN(tx_delay);
+HAL_PIN(dec_irq);   // 1 (default): decode in the interrupt below rt; 0: in rt
+HAL_PIN(dec_late);  // rt decoded inline: the interrupt's result missing or not for the last request
+HAL_PIN(late_seq);  // of those: no result for the last request (the interrupt didn't finish)
+HAL_PIN(late_n);    // of those: a result with other edges (not a good frame with <= 4 trailing ones; n - the interrupt's n: late_dn)
+HAL_PIN(late_dn);
+HAL_PIN(no_turn);   // rt found no turnaround for the last request (the capture never started)
 
 #define YAB_RXN 600
 #define YAB_TXN 128
 #define ZPIN_N FB0_Z_PIN_SOURCE
 
-// two capture buffers: rt decodes one while the other takes the next reply
+// two capture buffers: one is decoded while the other takes the next reply
 static volatile uint16_t rxbuf[2][YAB_RXN + 2];  // + the decoder's two sentinels
 static volatile uint32_t txbuf[YAB_TXN];
 
@@ -90,9 +105,26 @@ struct yaskawa_abs_ctx_t {
   int dres, dn;
   uint16_t dedges[YAB_RXN];
   uint8_t dbytes[YAB_BYTES];
+  // the decode below rt: the request just sent and its capture buffer (set
+  // by the turnaround), and the published result
+  volatile uint32_t req_seq;  // requests sent (rt)
+  volatile uint32_t cap_seq;  // the request the capture is for (turnaround)
+  volatile int cap_k;         // its buffer
+  volatile int dec_on;        // dec_irq, as rt last saw it
+  volatile uint32_t dec_seq;  // the request the result is for (published last)
+  volatile int dec_k, dec_n, dec_nb;
+  volatile float dec_us;
+  uint8_t dec_bytes[24];
 };
 
 static struct yaskawa_abs_ctx_t *g_ctx;
+
+// SysTick counts down at HCLK (also used by the decode interrupt)
+static inline float us_since_irq(uint32_t t0) {
+  uint32_t t1 = SysTick->VAL;
+  uint32_t d  = t0 >= t1 ? t0 - t1 : t0 + SysTick->LOAD + 1 - t1;
+  return (float)d * 1e6f / (float)hal_get_systick_freq();
+}
 
 static inline void zpin_output(void) {
   FB0_Z_PORT->MODER &= ~(3u << (2 * ZPIN_N));
@@ -115,6 +147,10 @@ static void nrt_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   yab_init(&ctx->d, 4);
   ctx->started = 0;
   ctx->sel     = 0;
+  PIN(dec_irq) = 1;
+  ctx->req_seq = 0;
+  ctx->cap_seq = 0;
+  ctx->dec_seq = 0xffffffffu;
 }
 
 static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
@@ -166,9 +202,17 @@ static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   nv.NVIC_IRQChannelSubPriority        = 0;
   nv.NVIC_IRQChannelCmd                = ENABLE;
   NVIC_Init(&nv);
+
+  // the decode, pended by software: HASH_RNG's vector (no hash or RNG
+  // here), priority 4, below rt (3): it runs in rt's idle time
+  nv.NVIC_IRQChannel                   = HASH_RNG_IRQn;
+  nv.NVIC_IRQChannelPreemptionPriority = 4;
+  nv.NVIC_IRQChannelSubPriority        = 0;
+  nv.NVIC_IRQChannelCmd                = ENABLE;
+  NVIC_Init(&nv);
 }
 
-// the request out by DMA (~14 us); rt decodes meanwhile
+// the request out by DMA (~14 us)
 static void transmit(struct yaskawa_abs_ctx_t *ctx) {
   if(ctx->pre) {
     FB0_Z_PORT->BSRRL = FB0_Z_PIN;  // high: the idle chips first (tx_delay)
@@ -251,6 +295,86 @@ void DMA2_Stream1_IRQHandler(void) {
   FB0_ENC_TIM->CCER = TIM_CCER_CC3E | TIM_CCER_CC3P | TIM_CCER_CC3NP;
   FB0_ENC_TIM->DIER = TIM_DIER_CC3DE;
   ctx->started       = 1;
+  ctx->cap_k         = ctx->sel;
+  ctx->cap_seq       = ctx->req_seq;
+  if(ctx->dec_on) {
+    NVIC_SetPendingIRQ(HASH_RNG_IRQn);
+  }
+}
+
+// 2 us without an edge, once the reply has started, is its end (Manchester
+// has one every bit, 250 ns); at most 150 us. In SysTick ticks (HCLK)
+#define YAB_US_TICKS (168)
+#define YAB_POLL_TICKS (1 * YAB_US_TICKS)
+#define YAB_QUIET_SYSTICKS (2 * YAB_US_TICKS)
+#define YAB_WAIT_SYSTICKS (150 * YAB_US_TICKS)
+
+static inline uint32_t ticks_since(uint32_t t0) {  // SysTick counts down
+  uint32_t t1 = SysTick->VAL;
+  return t0 >= t1 ? t0 - t1 : t0 + SysTick->LOAD + 1 - t1;
+}
+
+// the decode, below rt (see the top). rt may preempt it; a result for an
+// older request is never taken (seq)
+void HASH_RNG_IRQHandler(void) {
+  struct yaskawa_abs_ctx_t *ctx = g_ctx;
+  __disable_irq();
+  uint32_t seq = ctx->cap_seq;
+  int k        = ctx->cap_k;
+  __enable_irq();
+  if(ctx->req_seq != seq || !ctx->started) {
+    return;  // rt has sent the next request already
+  }
+  if(ctx->dump_want && !ctx->dump_ready) {
+    return;  // a dump wants the edges as captured: rt copies, then decodes
+  }
+  // the reply's end: the edge count steady for 2 us. Timed by SysTick (the
+  // core's own, no bus traffic), NDTR looked at once a microsecond: polling
+  // DMA1 and TIM4 back to back delayed the capture DMA while the reply came
+  // in, and edges were lost (9-15 frame errors in 311 000 polls against 0
+  // decoding in rt, bench 2026-12-07)
+  uint32_t t_start = SysTick->VAL, t_change = t_start, t_poll = t_start;
+  uint32_t nd = DMA1_Stream7->NDTR;
+  for(int it = 0;; it++) {
+    if(ticks_since(t_poll) < YAB_POLL_TICKS) {
+      continue;  // SysTick only
+    }
+    t_poll = SysTick->VAL;
+    // rt stopped the capture (it preempted this, enable 0): never wait on it
+    if(!ctx->started || ctx->req_seq != seq || !(FB0_ENC_TIM->CR1 & TIM_CR1_CEN) || it > 400000) {
+      return;
+    }
+    uint32_t nd2 = DMA1_Stream7->NDTR;
+    if(nd2 != nd) {
+      nd       = nd2;
+      t_change = t_poll;
+    } else if(ticks_since(t_change) >= YAB_QUIET_SYSTICKS && YAB_RXN - (int)nd >= 16) {
+      break;  // quiet after the reply started (16 edges), not before it
+    }
+    if(ticks_since(t_start) >= YAB_WAIT_SYSTICKS) {
+      break;
+    }
+  }
+  int n = YAB_RXN - (int)nd;
+  uint8_t bytes[24] = {0};
+  int nb = YAB_NOREPLY;
+  uint32_t t0 = SysTick->VAL;
+  if(n >= 16) {
+    nb = yab_decode((uint16_t *)rxbuf[k], n, 21, bytes, sizeof(bytes));
+  }
+  float us = us_since_irq(t0);
+  if(ctx->req_seq != seq) {
+    return;  // rt went on meanwhile: it decoded this one itself
+  }
+  for(int i = 0; i < 24; i++) {
+    ctx->dec_bytes[i] = bytes[i];
+  }
+  ctx->dec_k  = k;
+  ctx->dec_n  = n;
+  ctx->dec_nb = nb;
+  ctx->dec_us = us;
+  __DMB();
+  ctx->dec_seq = seq;
 }
 
 // SysTick counts down at HCLK
@@ -261,7 +385,7 @@ static inline float us_since(uint32_t t0) {
 }
 
 // the reply in buffer k, n edges
-static void collect(struct yaskawa_abs_ctx_t *ctx, struct yaskawa_abs_pin_ctx_t *pins, uint16_t *buf, int n) {
+static void collect(struct yaskawa_abs_ctx_t *ctx, struct yaskawa_abs_pin_ctx_t *pins, uint16_t *buf, int n, uint32_t last) {
   PIN(edges) = n;
   int res    = YAB_NOREPLY;
   yab_frame_t f;
@@ -273,7 +397,36 @@ static void collect(struct yaskawa_abs_ctx_t *ctx, struct yaskawa_abs_pin_ctx_t 
       ctx->dedges[i] = buf[i];
     }
   }
-  if(n >= 16) {
+  // the decode interrupt's result, if it is for this capture (the last
+  // request, this buffer, the same edges); else decode here as before.
+  // The capture may have gained an edge or two after the interrupt's 2 us
+  // of quiet: the line released after the closing flag (6 % of polls,
+  // bench 2026-12-07). Past the frame's end, so a good frame stands; a bad
+  // one is decoded again here with all the edges (the quiet may have been
+  // inside the reply: 7 frame errors in 164 000 polls taking it as it was).
+  int k = (buf == (uint16_t *)rxbuf[0]) ? 0 : 1;
+  int dn = n - ctx->dec_n;
+  if(!dumping && ctx->dec_on && ctx->dec_seq == last && ctx->dec_k == k &&
+     (dn == 0 || (dn > 0 && dn <= 4 && ctx->dec_nb >= YAB_BYTES))) {
+    __DMB();
+    int nb = ctx->dec_nb;
+    for(int i = 0; i < 24; i++) {
+      bytes[i] = ctx->dec_bytes[i];
+    }
+    PIN(us_dec) = ctx->dec_us;
+    if(n >= 16) {
+      res = nb >= YAB_BYTES ? yab_frame(bytes, nb, &f) : (nb < 0 ? nb : YAB_LEN);
+    }
+  } else if(n >= 16) {
+    if(ctx->dec_on) {
+      PIN(dec_late) += 1.0f;
+      if(ctx->dec_seq != last) {
+        PIN(late_seq) += 1.0f;
+      } else {
+        PIN(late_n) += 1.0f;
+        PIN(late_dn) = (float)(n - ctx->dec_n);
+      }
+    }
     uint32_t t0 = SysTick->VAL;
     int nb      = yab_decode(buf, n, 21, bytes, sizeof(bytes));
     PIN(us_dec) = us_since(t0);
@@ -318,6 +471,9 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   uint32_t t0 = SysTick->VAL;
   // the last capture stopped (the reply long over: ~35 us of the 200)
   int had = ctx->started;
+  if(!had && ctx->req_seq > 0 && PIN(enable) > 0.0f) {
+    PIN(no_turn) += 1.0f;
+  }
   int n   = had ? YAB_RXN - (int)DMA1_Stream7->NDTR : 0;
   int k   = ctx->sel;
   DMA1_Stream7->CR &= ~DMA_SxCR_EN;
@@ -344,8 +500,11 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   }
   ctx->pre = pre;
   // the next request out now, into the other buffer; decoding meanwhile
+  ctx->dec_on   = PIN(dec_irq) > 0.0f;
+  uint32_t last = ctx->req_seq;  // the request the capture in buffer k is for
   if(PIN(enable) > 0.0f) {
     ctx->sel = k ^ 1;
+    ctx->req_seq++;  // the next one: the turnaround and the decode interrupt tag it
     transmit(ctx);
   } else {
     FB0_Z_TXEN_PORT->BSRRH = FB0_Z_TXEN_PIN;
@@ -353,7 +512,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   }
   PIN(us_tx) = us_since(t0);
   if(had) {
-    collect(ctx, pins, (uint16_t *)rxbuf[k], n);
+    collect(ctx, pins, (uint16_t *)rxbuf[k], n, last);
   }
   PIN(us_col) = us_since(t0);
 }
