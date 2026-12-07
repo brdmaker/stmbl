@@ -53,6 +53,35 @@ Entry format:
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
 
+## 2026-12-07  hwtest faults hv_timeout once reported HV_VERSION_ERROR instead of HV_TIMEOUT_ERROR
+- Area:     src/comps/hv.c (the F3 firmware version check, line ~311, while the link recovers)
+- Status:   Open
+- Symptom:  faults phase, hv_timeout (hv0.drop_link = 1.5 while moving): last_fault
+  19 HV_VERSION_ERROR; the stop itself was right (19 ms, LinuxCNC off after
+  0.06 s). 1 of 8 runs on 2026-12-07, passed in every earlier run. The run
+  had hm2_spix's unregister fix, which can't reach the F4-F3 link.
+- Cause:    not known. Suspect: when the link comes back, hv_fwver_word sees a
+  version word that isn't the image's before hv_link_fault holds the
+  dropout's HV_TIMEOUT_ERROR, and `PIN(fault) == 0.0` lets the version
+  fault in first.
+- Fix:      -. Next: loop the case (--only hv_timeout) with fault0.last_fault
+  and hv0.fw_version captured on the scope at the link's return.
+
+## 2026-12-07  hm2 at load sometimes finds no remote on the drive's port (LinuxCNC then fails to start)
+- Area:     the smart-serial probe at hostmot2 load (hm2_sserial_parse_md) / the drive's LBP replies in setup mode
+- Status:   Open
+- Symptom:  now and then hm2 loads without the stbl remote: no `Board
+  hm2_7c81.0.stbl.0.0 ...` line, no error; LinuxCNC stops at the first net
+  to it (`./stmbl.hal:15: Pin 'hm2_7c81.0.stbl.0.0.pos_cmd' does not exist`,
+  the hwtest lcnc phase "produced no results"). The next load works. Seen
+  4 times in 94 loads on 2026-12-07 (hm2_spix without the unregister fix
+  1/41, with it 3/53 incl. one LinuxCNC start: the same thing), mostly right after USB
+  console traffic (servoterm-cli, drvget.py), HAL_OK2 on the drive.
+- Cause:    not known: the drive didn't answer the setup-mode start (user2,
+  the parameter discovery word, read 0, so hm2 took the channel as empty).
+- Fix:      -. Next: log the drive's sserial0 crc_error / rx counters around
+  a miss; time from hm2's 0xF00 start to the drive's first reply.
+
 ## 2026-12-03  sserial: pos_fb reads 0.000 for a whole run after a slow port start
 - Area:     src/comps/sserial.c / the drive's process data after a link restart
 - Status:   Open
