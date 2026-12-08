@@ -49,13 +49,13 @@ hal_comp_inst_t *comp_inst_by_name(NAME name, uint32_t instance) {
   return (0);
 }
 
-pin_t *pin_by_name(NAME comp_name, NAME pin_name) {
+const char *pin_by_name(NAME comp_name, NAME pin_name) {
   uint32_t offset = 0;
   for(int i = 0; i < comp_count; i++) {
     if(!strncmp(comp_name, comps[i]->name, sizeof(NAME))) {
       for(int j = 0; j < comps[i]->pin_count; j++) {
         if(!strncmp(pin_name, pins[j + offset], sizeof(PIN_NAME))) {
-          return (&pins[j + offset]);
+          return (pins[j + offset]);
         }
       }
     }
@@ -75,11 +75,11 @@ hal_pin_inst_t *pin_inst_by_name(NAME comp_name, uint32_t instance, NAME pin_nam
   return (0);
 }
 
-pin_t *pin_by_pin_inst(hal_pin_inst_t *p) {
+const char *pin_by_pin_inst(hal_pin_inst_t *p) {
   for(int i = 0; i < hal.comp_inst_count; i++) {
     for(int j = 0; j < hal.comp_insts[i].comp->pin_count; j++) {
       if(&(hal.comp_insts[i].pin_insts[j]) == p) {
-        return (&hal.comp_insts[i].pins[j]);
+        return (hal.comp_insts[i].pins[j]);
       }
     }
   }
@@ -561,7 +561,7 @@ void list(char *ptr) {
     }
     for(int j = 0; j < hal.comp_insts[i].comp->pin_count; j++) {
       hal_comp_inst_t *comp = comp_inst_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source);
-      printf("-  %s <= %s%lu.%s = %f\n", hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, (char *)pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
+      printf("-  %s <= %s%lu.%s = %f\n", hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
     }
   }
 }
@@ -571,7 +571,7 @@ void show_hal(char *ptr) {
   for(int i = 0; i < hal.comp_inst_count; i++) {
     for(int j = 0; j < hal.comp_insts[i].comp->pin_count; j++) {
       hal_comp_inst_t *comp = comp_inst_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source);
-      printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, (char *)pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
+      printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
     }
   }
 }
@@ -743,27 +743,27 @@ void hal_init(float rt_period, float frt_period) {
 }
 
 void hal_print_pin(hal_pin_inst_t *p) {
-  pin_t *pin                     = pin_by_pin_inst(p);
+  const char *pin               = pin_by_pin_inst(p);
   hal_comp_inst_t *comp = comp_inst_by_pin_inst(p);
 
-  pin_t *pin2;
+  const char *pin2;
   hal_comp_inst_t *comp2;
-  pin_t *pin3;
+  const char *pin3;
   hal_comp_inst_t *comp3;
 
   if(p && pin && comp) {
     if(p == p->source) {  //if pin is not linked
-      printf("%s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, (char *)pin, p->value);
+      printf("%s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, pin, p->value);
     } else if(p->source == p->source->source) {  //pin is single linked
       pin2  = pin_by_pin_inst(p->source);
       comp2 = comp_inst_by_pin_inst(p->source);
-      printf("%s%lu.%s <= %s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, (char *)pin, (char *)comp2->comp->name, comp2->instance, (char *)pin2, p->source->value);
+      printf("%s%lu.%s <= %s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, pin, (char *)comp2->comp->name, comp2->instance, pin2, p->source->value);
     } else {  //pin is double linked
       pin2  = pin_by_pin_inst(p->source);
       comp2 = comp_inst_by_pin_inst(p->source);
       pin3  = pin_by_pin_inst(p->source->source);
       comp3 = comp_inst_by_pin_inst(p->source->source);
-      printf("%s%lu.%s <= %s%lu.%s <= %s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, (char *)pin, (char *)comp2->comp->name, comp2->instance, (char *)pin2, (char *)comp3->comp->name, comp3->instance, (char *)pin3, p->source->source->value);
+      printf("%s%lu.%s <= %s%lu.%s <= %s%lu.%s = %f\n", (char *)comp->comp->name, comp->instance, pin, (char *)comp2->comp->name, comp2->instance, pin2, (char *)comp3->comp->name, comp3->instance, pin3, p->source->source->value);
     }
   }
 }
@@ -851,7 +851,7 @@ uint32_t hal_parse_(char *cmd) {
         if(hal.comp_insts[i].instance == sinki && !strcmp(hal.comp_insts[i].comp->name, sinkc)) {
           for(int j = 0; j < hal.comp_insts[i].comp->pin_count; j++) {
             //hal_comp_inst_t * comp = comp_inst_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source);
-            //printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, (char *)pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
+            //printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
             hal_print_pin(&(hal.comp_insts[i].pin_insts[j]));
             found = 1;
           }
@@ -904,7 +904,7 @@ uint32_t hal_parse_(char *cmd) {
               //hal_comp_inst_t * comp = comp_inst_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source);
               if(!strncmp(hal.comp_insts[i].pins[j], sinkp, strlen(sinkp))) {
                 hal_print_pin(&(hal.comp_insts[i].pin_insts[j]));
-                //printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, (char *)pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
+                //printf("%s%lu.%s <= %s%lu.%s = %f\n", hal.comp_insts[i].comp->name, hal.comp_insts[i].instance, hal.comp_insts[i].pins[j], comp->comp->name, comp->instance, pin_by_pin_inst(hal.comp_insts[i].pin_insts[j].source->source), hal.comp_insts[i].pin_insts[j].source->source->value);
                 found = 1;
               }
             }

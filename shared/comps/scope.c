@@ -243,7 +243,7 @@ void scope_dump(char *ptr) {
     char name[64];
     if(src && ci && src != &pins->ch[c]) {
       snprintf(name, sizeof(name), "%s%lu.%s", ci->comp->name, (unsigned long)ci->instance,
-               (char *)pin_by_pin_inst(src));
+               pin_by_pin_inst(src));
     } else {
       snprintf(name, sizeof(name), "scope0.ch%lu", (unsigned long)c);
     }

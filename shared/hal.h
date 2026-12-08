@@ -54,8 +54,11 @@ typedef char NAME[32];
 // longer one): 24 bytes, not NAME's 32. The longest is 20; at 32 the table
 // took 67 KB of the F4's 448 KB application flash, at 24 it saves 17 KB
 // (the merge of 2026-11-18 overflowed it by 4 KB).
-typedef char PIN_NAME[24];
-typedef PIN_NAME const pin_t;
+typedef char PIN_NAME[24];  // a pin name's longest (23 and the 0): comparisons, tools/create_hal_tbl.py
+// a pin name in the table (src/hal_tbl.c): a pointer to a string the linker
+// keeps once, not a 24-byte slot each (2132 slots were 51 KB of flash for 15
+// KB of names, 1136 of them distinct; 2026-12-08)
+typedef const char *const pin_t;
 
 typedef struct hal_pin_inst_t {
   float value;
@@ -182,10 +185,10 @@ extern hal_t hal;
 hal_comp_t *comp_by_name(const char *name);
 hal_comp_inst_t *comp_inst_by_name(NAME name, uint32_t instance);
 uint32_t pin_offset_by_comp_name(NAME name);
-pin_t *pin_by_name(NAME comp_name, NAME pin_name);
+const char *pin_by_name(NAME comp_name, NAME pin_name);
 hal_pin_inst_t *pin_inst_by_name(NAME comp_name, uint32_t instance, NAME pin_name);
 uint32_t load_comp(hal_comp_t *comp);
-pin_t *pin_by_pin_inst(hal_pin_inst_t *p);
+const char *pin_by_pin_inst(hal_pin_inst_t *p);  // the pin's name, 0 if none
 hal_comp_inst_t *comp_inst_by_pin_inst(hal_pin_inst_t *p);
 void hal_print_pin(hal_pin_inst_t *p);
 

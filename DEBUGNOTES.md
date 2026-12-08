@@ -53,6 +53,27 @@ Entry format:
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
 
+## 2026-12-08  Flash: 1.6 KB left of the application area; the pin name table was 51 KB
+- Area:     shared/hal.h (pin_t), shared/hal.c, src/hal_tbl.c (tools/create_hal_tbl.py)
+- Status:   Fixed
+- Symptom:  the F4 image was 457 148 of the 458 752 bytes its area (448K, sectors
+  4-7) holds; the next feature wouldn't have fit.
+- Cause:    the HAL's pin names were a table of 24-byte slots (PIN_NAME): 2132
+  pins, 51 168 bytes, for 14 682 bytes of names, 1136 of them distinct. The
+  rest of the image: the code (~280 KB) and the HV board's firmware (112 KB,
+  for hv_update).
+- Fix:      pin_t is a pointer to its name; the compiler keeps each distinct
+  name once (one translation unit). pin_by_name / pin_by_pin_inst return
+  the name. The image is 420 040 bytes: 38.7 KB free. The HV board's image
+  (the same hal.c) is 3.5 KB smaller too; its firmware version is unchanged,
+  so a running HV board needn't be updated. Bench: the config dump and all
+  2418 lines of `show` (names, links) the same as before; host check passes;
+  hwtest lcnc and faults (see the commit). No new test: the HAL's name
+  lookups run in every host test and console case.
+  Next candidates if space runs short again (measured): the 58 config
+  templates (conf_templates.o, 37.8 KB of text), newlib's printf, scanf,
+  strtod, dtoa and pow (38.4 KB together; only partly avoidable).
+
 ## 2026-12-08  sserial: garbage in the receive buffer kept the link "alive": no remote until a power cycle
 - Area:     src/comps/sserial.c (parse, frt), the receive path
 - Status:   Fixed (the timeout); Note (the receive-path guard, not seen needed)
@@ -144,9 +165,8 @@ Entry format:
   comes in would win the rest back.
   Test: hwtest/suite lcnc "rt load under LinuxCNC" (hardware: interrupt
   timing, nothing the host simulator runs).
-  Flash: the image is 456 608 of the 458 752 bytes the 448K area holds
-  (the HV firmware inside is 112 KB): ~2 KB left. The next growth needs
-  space found first.
+  Flash: the image was 456 608 of the 458 752 bytes the 448K area holds;
+  2026-12-08 the pin table freed 37 KB (entry "Flash: 1.6 KB left").
 
 ## 2026-12-07  yaskawa_abs0.tx_delay 42 -> 48: the good window moved with the decode out of rt
 - Area:     conf/template/yaskawa_abs_fb0.txt, src/comps/yaskawa_abs.c
