@@ -161,7 +161,7 @@ test_boot_logic: tests/test_boot_logic.c ../shared/boot_logic.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -o $@ tests/test_boot_logic.c
 
 # shared/hv_link.h: HV link drops, hv_verify (2026-11-11)
-test_hv_link: tests/test_hv_link.c ../shared/hv_link.h
+test_hv_link: tests/test_hv_link.c ../shared/hv_link.h ../shared/fwver.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -o $@ tests/test_hv_link.c
 
 # the F3's real io.c on a register stand-in (f3sim/), with the real hal.c:

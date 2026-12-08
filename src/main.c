@@ -78,8 +78,8 @@ void TIM_SLAVE_HANDLER(void) {
       hal.flash_late++;
       return;
     }
+    hal.hal_state = FRT_TOO_LONG;  // first: the rt_stop functions see why (hal_stop_with)
     hal_stop();
-    hal.hal_state = FRT_TOO_LONG;
   }
 }
 
@@ -97,8 +97,8 @@ void DMA2_Stream0_IRQHandler(void) {
     }
   }
   if(DMA_GetITStatus(DMA2_Stream0, DMA_IT_TCIF0) == SET) {
+    hal.hal_state = RT_TOO_LONG;  // first: the rt_stop functions see why (hal_stop_with)
     hal_stop();
-    hal.hal_state = RT_TOO_LONG;
   }
 }
 

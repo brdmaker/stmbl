@@ -14,20 +14,32 @@ typedef struct {
   int32_t running;
   uint16_t last;
   uint8_t seen;
+  uint8_t wraps;  // the rotation started again since init (counted to 2)
 } hv_fwver_t;
 
 static inline void hv_fwver_init(hv_fwver_t *v) {
   v->running = -1;
   v->last    = 0;
   v->seen    = 0;
+  v->wraps   = 0;
 }
 
 static inline void hv_fwver_word(hv_fwver_t *v, uint16_t addr, uint32_t value, uint16_t version_word) {
   if(addr == version_word) {
     v->running = (int32_t)value;
     v->seen    = 1;
-  } else if(addr < v->last && !v->seen) {
-    v->running = 0;  // a whole rotation without it
+  } else if(addr < v->last) {
+    // The rotation started again. Words come in from mid-rotation after an
+    // init (hv0 re-inits on every link timeout): only from the second wrap
+    // has a whole rotation gone by. At the first, an F3 with the word read 0
+    // for a few ms and the drive faulted HV_VERSION_ERROR after hv0.drop_link
+    // (hwtest faults hv_timeout, 1 of 8 runs; DEBUGNOTES 2026-12-07)
+    if(v->wraps < 2) {
+      v->wraps++;
+    }
+    if(!v->seen && v->wraps >= 2) {
+      v->running = 0;  // a whole rotation without it
+    }
   }
   v->last = addr;
 }

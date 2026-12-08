@@ -345,9 +345,12 @@ uint32_t load_comp(hal_comp_t *comp) {
 // turn their outputs off (the F3's bridge, the F4's brake output). The
 // overrun and interrupted-run paths below only set RT_STOP before
 // 2026-11-11 (DEBUGNOTES, host/tests/test_hal_stop.c).
+// The state first: the rt_stop functions see why rt stops (fault0 reports
+// an overrun as RT_STOPPED_ERROR; before, fault0.fault stayed 0, DEBUGNOTES
+// 2026-11-10 "RT_TOO_LONG leaves fault0.fault at 0").
 static void hal_stop_with(int state) {
-  hal_stop();
   hal.hal_state = state;
+  hal_stop();
 }
 
 void hal_run_rt() {
@@ -941,8 +944,8 @@ void hal_error(uint32_t error_handler) {
   hal.error_info.active_frt_func = hal.active_frt_func;
   hal.error_info.active_nrt_func = hal.active_nrt_func;
   hal.error_info.error_handler   = error_handler;
+  hal.hal_state = MISC_ERROR;  // first, as hal_stop_with
   hal_stop();
-  hal.hal_state = MISC_ERROR;
 }
 
 void fault(char *ptr) {

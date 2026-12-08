@@ -3,6 +3,7 @@
  * and the hv_verify comparison (DEBUGNOTES 2026-11-11). Prints TAP.
  */
 #include "hv_link.h"
+#include "fwver.h"
 #include <stdio.h>
 
 static int n, fails;
@@ -88,6 +89,30 @@ int main(void) {
     hv_rx_armed(&r2);
     ok(hv_rx_take(&r2) == 1 && hv_rx_take(&r2) == 0, "one reply, taken once");
   }
+  // the F3's version from its state rotation (shared/fwver.h); a rotation
+  // of 10 words, the version at 7
+  {
+    hv_fwver_t v;
+    hv_fwver_init(&v);
+    for(int a = 8; a < 10; a++) {  // from mid-rotation, past the version word
+      hv_fwver_word(&v, a, 0, 7);
+    }
+    hv_fwver_word(&v, 0, 0, 7);  // the first wrap: not a whole rotation yet
+    ok(v.running == -1, "fwver: a first wrap after init: not known yet (was 0: HV_VERSION_ERROR)");
+    for(int a = 1; a < 7; a++) {
+      hv_fwver_word(&v, a, 0, 7);
+    }
+    hv_fwver_word(&v, 7, 3, 7);
+    ok(v.running == 3, "fwver: the version word");
+    hv_fwver_init(&v);  // an F3 from before versioning: no word 7
+    for(int r = 0; r < 3; r++) {
+      for(int a = (r ? 0 : 4); a < 7; a++) {
+        hv_fwver_word(&v, a, 0, 7);
+      }
+    }
+    ok(v.running == 0, "fwver: a whole rotation without it: 0 (an F3 from before)");
+  }
+
   printf("1..%d\n", n);
   return fails != 0;
 }

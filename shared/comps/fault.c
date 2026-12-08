@@ -130,6 +130,7 @@ static const char* fault_string[] = {
   "mot FB not referenced: the absolute position was lost (encoder battery); turn the motor through its reference",
   "mot FB battery alarm: the encoder's battery is missing or low",
   "HV undervoltage: the HV board's 3.3 V fell below 2.7 V (its supply from the DC bus collapsed); the PWM was cut",
+  "rt stopped (overrun or a run that never finished, see `hal`): the drive is off until a reset",
 };
 
 // the error log prints them (src/errlog_f4.c)
@@ -567,6 +568,20 @@ static void nrt_func(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   }
 }
 
+// rt stops: on an overrun or a run that never finished (hal_stop_with sets
+// the state first) the fault is RT_STOPPED_ERROR, so the console, the web UI and
+// fault0.fault say so (they read 0 before: fault0 runs in rt). A plain stop
+// (the `stop` command, a flash save) leaves the fault as it was.
+static void rt_stop(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
+  struct fault_ctx_t *ctx      = (struct fault_ctx_t *)ctx_ptr;
+  struct fault_pin_ctx_t *pins = (struct fault_pin_ctx_t *)pin_ptr;
+  if(hal.hal_state == RT_TOO_LONG || hal.hal_state == FRT_TOO_LONG || hal.hal_state == MISC_ERROR) {
+    ctx->fault      = RT_STOPPED_ERROR;
+    PIN(fault)      = RT_STOPPED_ERROR;
+    PIN(last_fault) = RT_STOPPED_ERROR;
+  }
+}
+
 hal_comp_t fault_comp_struct = {
     .name      = "fault",
     .nrt       = nrt_func,
@@ -575,7 +590,7 @@ hal_comp_t fault_comp_struct = {
     .nrt_init  = nrt_init,
     .rt_start  = 0,
     .frt_start = 0,
-    .rt_stop   = 0,
+    .rt_stop   = rt_stop,
     .frt_stop  = 0,
     .ctx_size  = sizeof(struct fault_ctx_t),
     .pin_count = sizeof(struct fault_pin_ctx_t) / sizeof(struct hal_pin_inst_t),

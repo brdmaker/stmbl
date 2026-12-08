@@ -26,6 +26,7 @@ uint32_t call_cmd(char *s) {
 
 // a component with an rt and an frt function that can re-enter the hal
 static int rt_stops, frt_stops, reenter_rt, reenter_frt;
+static int state_at_stop = -1;  // hal.hal_state as rt_stop saw it
 static void t_rt(float period, void *ctx, hal_pin_inst_t *pins) {
   (void)period, (void)ctx, (void)pins;
   if(reenter_rt) {
@@ -43,6 +44,7 @@ static void t_frt(float period, void *ctx, hal_pin_inst_t *pins) {
 static void t_rt_stop(void *ctx, hal_pin_inst_t *pins) {
   (void)ctx, (void)pins;
   rt_stops++;
+  state_at_stop = hal.hal_state;
 }
 static void t_frt_stop(void *ctx, hal_pin_inst_t *pins) {
   (void)ctx, (void)pins;
@@ -95,6 +97,9 @@ int main(void) {
   ok(hal.rt_state == RT_STOP && hal.hal_state == RT_TOO_LONG, "rt overrun stops the rt");
   ok(rt_stops == 1, "rt overrun: rt_stop ran");
   ok(frt_stops == 1, "rt overrun: frt_stop ran");
+  // fault0's rt_stop reports an overrun as RT_STOPPED_ERROR: it has to see why rt
+  // stops (fault0.fault stayed 0 before, DEBUGNOTES 2026-11-10)
+  ok(state_at_stop == RT_TOO_LONG, "rt overrun: rt_stop sees RT_TOO_LONG");
 
   run();
   hal_run_rt();
@@ -108,6 +113,7 @@ int main(void) {
   hal_run_frt();
   ok(hal.rt_state == RT_STOP && hal.hal_state == FRT_TOO_LONG, "frt overrun stops both");
   ok(rt_stops == 1 && frt_stops == 1, "frt overrun: rt_stop and frt_stop ran");
+  ok(state_at_stop == FRT_TOO_LONG, "frt overrun: rt_stop sees FRT_TOO_LONG");
 
   run();
   hal_run_frt();
@@ -119,6 +125,7 @@ int main(void) {
   run();
   hal_error(0);
   ok(rt_stops == 1 && frt_stops == 1 && hal.hal_state == MISC_ERROR, "fault handler (hal_error): stops ran");
+  ok(state_at_stop == MISC_ERROR, "fault handler: rt_stop sees MISC_ERROR");
 
   run();
   hal_stop();

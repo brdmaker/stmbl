@@ -54,18 +54,22 @@ Entry format:
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
 
 ## 2026-12-07  hwtest faults hv_timeout once reported HV_VERSION_ERROR instead of HV_TIMEOUT_ERROR
-- Area:     src/comps/hv.c (the F3 firmware version check, line ~311, while the link recovers)
-- Status:   Open
+- Area:     shared/fwver.h (the F3's version from its state rotation), src/comps/hv.c
+- Status:   Fixed
 - Symptom:  faults phase, hv_timeout (hv0.drop_link = 1.5 while moving): last_fault
   19 HV_VERSION_ERROR; the stop itself was right (19 ms, LinuxCNC off after
-  0.06 s). 1 of 8 runs on 2026-12-07, passed in every earlier run. The run
-  had hm2_spix's unregister fix, which can't reach the F4-F3 link.
-- Cause:    not known. Suspect: when the link comes back, hv_fwver_word sees a
-  version word that isn't the image's before hv_link_fault holds the
-  dropout's HV_TIMEOUT_ERROR, and `PIN(fault) == 0.0` lets the version
-  fault in first.
-- Fix:      -. Next: loop the case (--only hv_timeout) with fault0.last_fault
-  and hv0.fw_version captured on the scope at the link's return.
+  0.06 s). 1 of 8 runs; at rest, 1 in 5 drops.
+- Cause:    hv0 re-inits the F3's version on every link timeout (running -1)
+  and learns it from the rotation again. hv_fwver_word took the first
+  wrap of the rotation as "a whole rotation without the version word" and
+  set 0 (an F3 from before versioning). After an init the words come in
+  from mid-rotation, so that wrap wasn't a whole rotation: fw_version read
+  0 for ~2.4 ms (scope: -1, 0, then 3), and with no other fault at that
+  moment hv0 raised HV_VERSION_ERROR.
+- Fix:      0 only from the second wrap after an init (fwver.h `wraps`).
+  Test: host/tests/test_hv_link.c "fwver" (3 cases; the first fails with
+  the old rule). Bench: 40 drops at rest with the scope armed on
+  hv0.fault 19: none (before: the 5th).
 
 ## 2026-12-07  rt 196-198 us of 200 under LinuxCNC: the Yaskawa decode moved out of rt
 - Area:     src/comps/yaskawa_abs.c (decode interrupt), Makefile (rt objects -O2), src/comps/hv.c
@@ -205,7 +209,7 @@ Entry format:
 
 ## 2026-12-02  faults phase on the bench: 3 of 6 fail where the simulator passes
 - Area:    `src/comps/hv.c` (rx), hm2 smart-serial restart / `linrev`, `hwtest/burnin/stmbl.hal` (E-stop chain); `hwtest/suite` faults
-- Status:  Open
+- Status:  Fixed (all three; the faults phase 6/6 in every run since 2026-12-03)
 - Symptom: `run_hwtest.sh hw --phase-only faults` on drive 206E35A05631 (SGMAH): mot_fb, ferror, encmon pass (stops in 18-19 ms, 0.1-0.2 mm at 600 rpm); hv_timeout, cmd_link, estop fail. All 8 pass on the sim. Run: hwtest/suite/runs/hw-20261202-145144.
 - Cause:   Each where the sim substitutes its own model:
   (1) hv_timeout: hv0 re-arms its RX DMA only when it sends; during drop_link
@@ -248,6 +252,8 @@ Entry format:
   automated test in LinuxCNC (hm2 hardware); stmbl's cmd_link is the test.
   Left: the link restart itself can push the drive's rt over 200 us
   (RT_TOO_LONG, below) when cmd_link runs after the others.
+  That was the rt budget: fixed 2026-12-07 (the Yaskawa decode out of rt,
+  rt max under LinuxCNC 156-181 us).
   (3) estop: the test read task_state at once; now it waits up to 2 s.
   Then the real cause: the bench chain (estop_latch, ok-out =>
   emc-enable-in) never saw a software E-stop: user-enable-out wasn't in
@@ -327,7 +333,7 @@ Entry format:
 
 ## 2026-11-25  yaskawa_abs: 6-9 % frame errors at rest with the smart-serial config
 - Area:    `src/comps/yaskawa_abs.c` / rt load (conf: SGMAH + link sserial, adc0.fast = 1)
-- Status:  Open (at rest: gone with the new cable; under LinuxCNC: 0.36 %, see below)
+- Status:  Fixed (0 of 393 000 frames under LinuxCNC since 2026-12-07)
 - Symptom: Drive 206E35A05631, the SGMAH soak config (brdmot
   commissioning/sgmah-08a1_2026-11-10/sgmah-soak.conf): 6-9 % frame errors
   with the drive disabled and LinuxCNC not running; the plain SGMAH config
@@ -365,6 +371,8 @@ Entry format:
   sweep). Idle chips through the DMA first gave CMD_ERROR (DMA2 starved),
   and rebuilding them in rt gave RT_TOO_LONG. No host test (bus timing):
   the bench sweep, brdmot tools/bench/yab_delaysweep.sh.
+  2026-12-07: with the decode moved out of rt the window moved: 48 us, 0
+  of 393 000 under LinuxCNC (entry "tx_delay 42 -> 48").
 
 ## 2026-11-24  --load into a new drive: "no ack for line 1": showconf held back a last line without a newline
 - Area:    `src/config.c` / `host/drive.c` (showconf), `shared/confident.h`, `conf/festo.txt`
@@ -384,7 +392,7 @@ Entry format:
 
 ## 2026-11-24  hv_update: ERASE_FLASH repeated every tick; and its timeout never reached (16-bit counter)
 - Area:    `src/comps/hv.c` (ERASE_FLASH), `shared/boot_logic.h`
-- Status:  Open (the board, see below); the two code faults Fixed
+- Status:  Fixed (the code faults; the board works since, see Open)
 - Symptom: New drive 206E35A05631 (F4 and HV board on v0.9.18-207,
   2025-01-21), F4 flashed to master over DFU: hv_update FLASH_FAILED after
   12 s in ERASE_FLASH, twice. After the change below it hung in ERASE_FLASH
@@ -403,6 +411,9 @@ Entry format:
   hv_verify either (no bytes at all, hv0.dc_volt 0): the board is either
   unpowered or not linked. Its state before the first hv_update wasn't
   checked.
+  2026-12-08: this drive's HV board runs v0.9.18-682 (hv0.fw_version 3 =
+  fw_image), the bus reads 200 V and the fault and soak suites run on it:
+  the update went through later. Nothing left open here.
 
 ## 2026-11-23  servoterm-cli / make update defaulted to /dev/ttyACM0: drive commands went to a PPK2
 - Area:    `servoterm-cli/servoterm-cli.c`, `setup/su_link.c`, `Makefile` (update), `tools/ssflash.sh`, brdmot tools/bench
@@ -873,15 +884,24 @@ Entry format:
   out at 60 s without the fix.
 
 ## 2026-11-10  RT_TOO_LONG leaves fault0.fault at 0
-- Area:    `shared/hal.c`, `shared/comps/fault.c`
-- Status:  Open
+- Area:    `shared/hal.c`, `src/main.c`, `shared/comps/fault.c`
+- Status:  Fixed
 - Symptom: rt stopped (RT_TOO_LONG, `hal`), and `fault0.fault` still read 0.
   Only `hal` showed it.
 - Cause:   fault0 runs in rt: once rt stops, nothing updates it. hv0 stops
   too, so the HV board sees the F4 gone and brakes.
-- Fix:     Open: have the nrt loop or the console show the HAL state (e.g.
-  a fault code set from nrt when hal.hal_state != HAL_OK2), so LinuxCNC and
-  the web UI see it.
+- Fix:     2026-12-08: a fault code RT_STOPPED_ERROR (23), set by fault0's
+  rt_stop when rt stops for an overrun or an unfinished run
+  (RT_TOO_LONG, FRT_TOO_LONG, MISC_ERROR); every stop path now sets the
+  HAL state before stopping, so rt_stop sees why (hal_stop_with,
+  hal_error, the two in src/main.c). The web console names it ("drive rt
+  stopped (overrun)", help entry drive-hal-error), hwtest reads common.h,
+  the soak's list has it. No STMBL_FW_VERSION bump: only the console names
+  it, and an older console shows the number (bumping would have forced an
+  hv_update of every HV board for it). Test: host/tests/test_hal_stop.c
+  (rt_stop sees RT_TOO_LONG / FRT_TOO_LONG / MISC_ERROR; 3 fail with the
+  old order). Bench: dec_irq 0 + reply_mode 0 under smart-serial traffic
+  overran (200.35 us): fault0.fault 23, last_fault 23.
 
 ## 2026-11-15  "HV CRC error" (fault 8) is never raised
 - Area:    `src/comps/hv.c` (the F3 link), `shared/comps/fault.c`
