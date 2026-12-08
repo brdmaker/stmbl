@@ -2,7 +2,7 @@
 
 Every HAL component of the firmware, generated from its source by `tools/comp_docs.py` (`make -C host check` fails while a page is out of date). Describe a component in a comment before its pins and each pin in a comment after it; then run `tools/comp_docs.py`.
 
-115 components, 614 of 2157 pins described.
+115 components, 617 of 2160 pins described.
 
 ## F4 and F3 (shared)
 
@@ -118,7 +118,7 @@ Every HAL component of the firmware, generated from its source by `tools/comp_do
 | [o_fb](o_fb.md) | 0/2 |  |
 | [res](res.md) | 3/14 |  |
 | [smartabs](smartabs.md) | 0/3 |  |
-| [sserial](sserial.md) | 6/30 | pins |
+| [sserial](sserial.md) | 9/33 | pins |
 | [usart](usart.md) | 1/7 |  |
 | [yaskawa](yaskawa.md) | 8/26 |  |
 | [yaskawa_abs](yaskawa_abs.md) | 29/35 | yaskawa_abs: feedback driver for Yaskawa Sigma-II serial absolute encoders (the 16-bit absolute of an SGMAH-xxA1..., 20 bits per turn ... |

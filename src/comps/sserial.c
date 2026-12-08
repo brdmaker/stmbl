@@ -78,6 +78,9 @@ HAL_PIN(pos_advance);
 // waiting; the frt only keeps the clock lock and the link timeout.
 HAL_PIN(reply_mode);
 HAL_PIN(irq_count);  // packets answered from the interrupt (reply_mode 1)
+HAL_PIN(rx_state);   // the receive path, latched: 1 its DMA stream was off, 2 PE, 4 FE, 8 NE, 16 ORE (USART SR) seen
+HAL_PIN(rx_heals);   // the receive path restarted (DMA off or ORE: nothing arrived any more until a power cycle, 2026-12-08)
+HAL_PIN(test_drop);  // test: > 0 drops the first bytes of the next request on a timed-out link (as the race fixed 2026-12-07), counts down
 
 #pragma pack(push, 1)
 //*****************************************************************************
@@ -452,6 +455,8 @@ static void nrt_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   memcpy(ctx->slave, sserial_slave, sizeof(ctx->slave));
 }
 
+static void rx_dma_start(struct sserial_ctx_t *ctx);
+
 static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   struct sserial_ctx_t *ctx      = (struct sserial_ctx_t *)ctx_ptr;
   struct sserial_pin_ctx_t *pins = (struct sserial_pin_ctx_t *)pin_ptr;
@@ -517,28 +522,7 @@ static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
   NVIC_Init(&NVIC_InitStructure);
 
-  //RX DMA
-  DMA_Cmd(hw->rx_dma, DISABLE);
-  DMA_DeInit(hw->rx_dma);
-
-  DMA_InitStructure.DMA_Channel            = hw->rx_chan;
-  DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t) & (hw->rx_usart->DR);
-  DMA_InitStructure.DMA_Memory0BaseAddr    = (uint32_t)ctx->rxbuf;
-  DMA_InitStructure.DMA_DIR                = DMA_DIR_PeripheralToMemory;
-  DMA_InitStructure.DMA_BufferSize         = sizeof(ctx->rxbuf);
-  DMA_InitStructure.DMA_PeripheralInc      = DMA_PeripheralInc_Disable;
-  DMA_InitStructure.DMA_MemoryInc          = DMA_MemoryInc_Enable;
-  DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_Byte;
-  DMA_InitStructure.DMA_MemoryDataSize     = DMA_PeripheralDataSize_Byte;
-  DMA_InitStructure.DMA_Mode               = DMA_Mode_Circular;
-  DMA_InitStructure.DMA_Priority           = DMA_Priority_High;
-  DMA_InitStructure.DMA_FIFOMode           = DMA_FIFOMode_Disable;
-  DMA_InitStructure.DMA_FIFOThreshold      = DMA_FIFOThreshold_HalfFull;
-  DMA_InitStructure.DMA_MemoryBurst        = DMA_MemoryBurst_Single;
-  DMA_InitStructure.DMA_PeripheralBurst    = DMA_PeripheralBurst_Single;
-  DMA_Init(hw->rx_dma, &DMA_InitStructure);
-
-  DMA_Cmd(hw->rx_dma, ENABLE);
+  rx_dma_start(ctx);
 
   USART_DMACmd(hw->rx_usart, USART_DMAReq_Rx, ENABLE);
 
@@ -589,6 +573,12 @@ static void hw_init(void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
 
 // one packet (or nothing, if the first is incomplete). spin: wait for a
 // process-data packet's last bytes (reply_mode 0), else leave it for later.
+// The link timeout (ctx->timeout) is reset by a reply sent (send(), the
+// process data's tx_start) and, in mode 1, by new bytes (frt). Not by a
+// command byte whose packet isn't complete: every branch reset it there, and
+// garbage that looked like a long command (after a dropped request) held the
+// link "alive" for good, the frt pending the parse every period: the bytes
+// were never dropped (bench 2026-12-08)
 static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int spin) {
   //next received packet will be written to bufferpos
   uint32_t bufferpos = rx_bufferpos(ctx);
@@ -599,7 +589,6 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
     ctx->lbp.byte = ctx->rxbuf[ctx->rxpos];
 
     if(ctx->lbp.ct == CT_LOCAL && ctx->lbp.wr == 0) {  //local read, cmd+crc = 2b
-      ctx->timeout = 0;
       if(available >= 2) {
         switch(ctx->lbp.byte) {
           case LBPCookieCMD:
@@ -618,7 +607,6 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
         ctx->rxpos += 2;
       }
     } else if(ctx->lbp.ct == CT_LOCAL && ctx->lbp.wr == 1) {  //local write, cmd+data+crc = 3b
-      ctx->timeout = 0;
       //0xFF and 0xFC are not followed by crc
       if(ctx->rxbuf[ctx->rxpos] == 0xFF) {
         // reset parser
@@ -632,7 +620,6 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
         ctx->rxpos += 3;
       }
     } else if(ctx->lbp.ct == CT_RPC) {  //RPC TODO: check for ct should not required for rpc
-      ctx->timeout = 0;
       if(ctx->lbp.byte == UnitNumberRPC && available >= 2) {  //ctx->unit number, cmd+crc = 2b
         ctx->txbuf[0] = ctx->unit.byte[0];
         ctx->txbuf[1] = ctx->unit.byte[1];
@@ -728,7 +715,6 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
     } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 0) {  //read: cmd [addr addr] crc
       int len = 1 + 2 * ctx->lbp.as;
       int nb  = 1 << ctx->lbp.ds;
-      ctx->timeout = 0;
       if(available >= len + 1) {
         //as shared/lbp_dev.c: a request with a bad crc gets no reply (its
         //address could be anything); a read past the tables answers zeros
@@ -752,7 +738,6 @@ static void parse(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins, int
     } else if(ctx->lbp.ct == CT_RW && ctx->lbp.wr == 1) {  //write: cmd [addr addr] data crc
       int len = 1 + 2 * ctx->lbp.as;
       int nb  = 1 << ctx->lbp.ds;
-      ctx->timeout = 0;
       if(available >= len + nb + 1) {
         if(!crc_reuest(ctx, len + nb)) {  //not stored, not acknowledged
           PIN(crc_error)
@@ -814,6 +799,57 @@ static void link_lost(struct sserial_pin_ctx_t *pins) {
   PIN(enable)    = 0;
 }
 
+// the receive DMA, circular over rxbuf from its start (hw_init, and rx_check
+// restarting it)
+static void rx_dma_start(struct sserial_ctx_t *ctx) {
+  const sserial_port_t *hw = ctx->hw;
+  DMA_InitTypeDef DMA_InitStructure;
+  DMA_Cmd(hw->rx_dma, DISABLE);
+  DMA_DeInit(hw->rx_dma);
+
+  DMA_InitStructure.DMA_Channel            = hw->rx_chan;
+  DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t) & (hw->rx_usart->DR);
+  DMA_InitStructure.DMA_Memory0BaseAddr    = (uint32_t)ctx->rxbuf;
+  DMA_InitStructure.DMA_DIR                = DMA_DIR_PeripheralToMemory;
+  DMA_InitStructure.DMA_BufferSize         = sizeof(ctx->rxbuf);
+  DMA_InitStructure.DMA_PeripheralInc      = DMA_PeripheralInc_Disable;
+  DMA_InitStructure.DMA_MemoryInc          = DMA_MemoryInc_Enable;
+  DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_Byte;
+  DMA_InitStructure.DMA_MemoryDataSize     = DMA_PeripheralDataSize_Byte;
+  DMA_InitStructure.DMA_Mode               = DMA_Mode_Circular;
+  DMA_InitStructure.DMA_Priority           = DMA_Priority_High;
+  DMA_InitStructure.DMA_FIFOMode           = DMA_FIFOMode_Disable;
+  DMA_InitStructure.DMA_FIFOThreshold      = DMA_FIFOThreshold_HalfFull;
+  DMA_InitStructure.DMA_MemoryBurst        = DMA_MemoryBurst_Single;
+  DMA_InitStructure.DMA_PeripheralBurst    = DMA_PeripheralBurst_Single;
+  DMA_Init(hw->rx_dma, &DMA_InitStructure);
+
+  DMA_Cmd(hw->rx_dma, ENABLE);
+}
+
+// The receive path stopped for good: its DMA stream off (a transfer error),
+// or the USART's overrun flag set, which holds off the DMA until SR then DR
+// are read. Only the idle interrupt read them, and it needs bytes to come in:
+// the drive took nothing any more (sserial0.available stuck, hm2's probe found
+// no remote, until a power cycle; bench 2026-12-08). Restarted here, every frt.
+static void rx_check(struct sserial_ctx_t *ctx, struct sserial_pin_ctx_t *pins) {
+  USART_TypeDef *u = ctx->hw->rx_usart;
+  uint32_t sr      = u->SR;
+  int off          = !(ctx->hw->rx_dma->CR & DMA_SxCR_EN);
+  int st           = (off ? 1 : 0) | (int)((sr & 0x0f) << 1);  // PE FE NE ORE
+  if(st) {
+    PIN(rx_state) = (float)((int)PIN(rx_state) | st);
+  }
+  if(!off && !(sr & USART_SR_ORE)) {
+    return;
+  }
+  (void)u->DR;  // SR then DR clear ORE, NE, FE
+  rx_dma_start(ctx);
+  ctx->rxpos          = 0;
+  ctx->last_bufferpos = 0;
+  PIN(rx_heals) += 1.0f;
+}
+
 static void frt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   struct sserial_ctx_t *ctx      = (struct sserial_ctx_t *)ctx_ptr;
   struct sserial_pin_ctx_t *pins = (struct sserial_pin_ctx_t *)pin_ptr;
@@ -822,6 +858,7 @@ static void frt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   }
   ctx->irq_pins  = pins;
   ctx->reply_irq = PIN(reply_mode) > 0.0;
+  rx_check(ctx, pins);
   ctx->frt_ms    = systime;
   uint32_t bufferpos = rx_bufferpos(ctx);
   //how many packets we have the the rx buffer for processing
@@ -840,6 +877,10 @@ static void frt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
 
   PIN(available) = available;
 
+  if(PIN(test_drop) > 0 && ctx->timeout > PIN(timeout) && bufferpos != ctx->last_bufferpos) {
+    ctx->rxpos = bufferpos;  // test: the new request's first bytes gone, the rest parsed as they come
+    PIN(test_drop) -= 1.0;
+  }
   if(sserial_link_alive(ctx->reply_irq, bufferpos, ctx->last_bufferpos)) {
     ctx->timeout = 0;  // mode 1: bytes coming in; the idle interrupt parses them
   }

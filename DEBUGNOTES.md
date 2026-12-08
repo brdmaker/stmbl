@@ -53,6 +53,45 @@ Entry format:
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
 
+## 2026-12-08  sserial: garbage in the receive buffer kept the link "alive": no remote until a power cycle
+- Area:     src/comps/sserial.c (parse, frt), the receive path
+- Status:   Fixed (the timeout); Note (the receive-path guard, not seen needed)
+- Symptom:  after a dropped request hit hm2's probe (sserial0.test_drop): every
+  probe after found no remote, for minutes; sserial0.available stuck at 89,
+  connected 1 with nothing on the Pi running, irq_count still.
+- Cause:    every parser branch reset the link timeout when it recognised a
+  command byte, before its packet was complete. Garbage that looked like a
+  long command waited for bytes; in mode 1 the frt pends the parse every
+  period while bytes wait ("missed idle interrupt"), so the timeout was
+  reset every 50 us and the buffer never dropped. Also: available stayed
+  89 through three probes, so nothing came in at all then; the USART's
+  overrun flag (it holds off the DMA until SR then DR are read, and only the
+  idle interrupt read them) or the DMA stream stopped would explain that,
+  not proven (no register read on the console).
+- Fix:      the timeout is reset by a reply sent or new bytes only; a partial
+  packet times out after 5 ms and is dropped. And rx_check every frt:
+  the DMA stream off or ORE set restarts the receive DMA (pins rx_state:
+  what was seen, rx_heals: restarts; 0 in all runs since). Bench: 5 of 5
+  probes with a dropped request, the drive clean after each (before: stuck
+  after one). Test: hwtest/timing/sserial_startfail.sh (its probe part). No
+  host test: the parser is the DMA component.
+
+## 2026-12-08  make update: "fwend: no reply" once, at 100 %
+- Area:     servoterm-cli --update / the drive's fwend
+- Status:   Open
+- Symptom:  the image staged (457 148 bytes, 100 %), then "fwend: no reply"; not
+  applied, the drive came back on its old firmware (a watchdog reset, below). The drive's smart-serial receive was stuck at
+  the time (entry above). The next make update went through.
+- Cause:    the drive hung in fwend: errlog "HANG: watchdog reset cmd fwend nrt
+  term0" (boot 74, uptime 838.9 s), the watchdog reset it, nothing applied.
+  Likely starved: in that stuck receive state the frt pended the sserial
+  parse interrupt (priority 2, above nrt) every 50 us, and fwend's CRC over
+  the image runs in nrt. Not proven; fwend has passed every other time.
+  The crash record it left made the next hwtest faults run fail every case
+  ("crash record: ... the watchdog reset it") until `crash clear`.
+- Fix:      the stuck state is fixed (entry above). If it comes back: fwend
+  feeding the watchdog through its CRC, as long console output does.
+
 ## 2026-12-07  hwtest faults hv_timeout once reported HV_VERSION_ERROR instead of HV_TIMEOUT_ERROR
 - Area:     shared/fwver.h (the F3's version from its state rotation), src/comps/hv.c
 - Status:   Fixed
@@ -165,30 +204,31 @@ Entry format:
   N=200 (hardware; one load is ~4 s).
 
 ## 2026-12-03  sserial: pos_fb reads 0.000 for a whole run after a slow port start
-- Area:     src/comps/sserial.c / the drive's process data after a link restart
-- Status:   Open (not seen since the fixes of 2026-12-07: 0 in 210 restarts)
+- Area:     LinuxCNC hm2 (state 2 after a failed start), src/comps/sserial.c (the parser's link timeout)
+- Status:   Fixed (2026-12-08)
 - Symptom:  halrun on LinuxCNC master (and with the hm2 fixes), drive disabled at
   -1.846 rad: after some port restarts whose start took 7-18 servo cycles in
   state 2 (normally 2), hm2's pos_fb read 0.000 for that whole running period
-  (~2 s), vel_fb 0; the next restart was normal again. Seen in 3 of ~30
-  restarts, with and without the hm2 fixes. Real values from the drive (hm2's
-  new skips would keep the old value).
-- Cause:    not proven. Exactly 0.000 needs linrev0's input and revolutions
-  at 0: fb_switch0 with no motor feedback. Every zero run followed a slow
-  start, which is what the probe race (2026-12-07 "hm2 at load sometimes
-  finds no remote") causes: a request's first bytes dropped, the card
-  retrying. And the encoder does lose replies around smart-serial
-  transitions, depending on where the request sits in the rt cycle
-  (yaskawa_abs0.tx_delay: whole ranges of it lose most replies, 2026-12-07
-  "tx_delay"). A start that left the request in such a window for a whole
-  run fits the symptom; not caught in the act.
-- Fix:      the probe race and the tx_delay window (2026-12-07 entries); since
-  them 0 zero runs in 210 port restarts (sserial_zerofb.sh, 60 + 150; before
-  3 in about 30). If it comes back: brdmot tools/bench/sserial_zerofb.sh
-  catches one and reads the drive's pins on that path (fb_switch0.mot_state,
-  yaskawa_abs0.state, linrev0, idx_home0) while it lasts, and counts the
-  encoder's bad polls between restarts.
-
+  (~2 s), vel_fb 0, fault-count 0; the next restart was normal again. 3 of
+  ~30 restarts before 2026-12-07, none in 210 after.
+- Cause:    a failed start. Reproduced with sserial0.test_drop (drops the first
+  bytes of the next request on an idle link, as the race fixed 2026-12-07
+  did): state 2 18 cycles, hm2 "Error after doit clear (channels 0x1, data
+  0x1)" (the card: the channel didn't start), then 2490 of 2492 cycles
+  pos_fb 0.000, fault-count 0. hm2 only reported the failed start and went
+  on to state 3: DoIts on a channel that wasn't running, no error bit. Not
+  the encoder: an encoder outage (tx_delay 30) gives fault 2 and the held
+  position, not 0. On the drive the dropped bytes left garbage that held
+  the link "alive" for good (2026-12-08 entry below); whether that or hm2
+  alone made the zeros is open: with today's drive a failed start without
+  hm2's retry didn't (1 case).
+- Fix:      hm2 (brdmaker/linuxcnc 2.9.10): a failed start stops and starts
+  the port again, 3 times, then state 10 ("a remote didn't start after 3
+  tries"). The drive: the timeout fix below. Test:
+  hwtest/timing/sserial_startfail.sh (20 restarts with a dropped request: no
+  zero run; then 5 probes with a dropped request: the clean probe after each
+  finds the drive). Bench: 0 bad runs, starts retried 2-3 times per 20-30
+  restarts, each at the first retry.
 ## 2026-12-03  sserial: LBP RW requests read past slave[] and stored writes unchecked
 - Area:     src/comps/sserial.c (CT_RW read / write); shared/lbp_mem.h
 - Status:   Fixed
