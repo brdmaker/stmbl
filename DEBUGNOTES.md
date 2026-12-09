@@ -53,6 +53,29 @@ Entry format:
   LinuxCNC took the drive to RT_TOO_LONG (the missed ack then showed as
   `Error after doit clear`): the same open rt budget as cmd_link's restart.
 
+## 2026-12-09  Soak: the watchdog reset the drive after 20 min (the decode interrupt starved the main loop)
+- Area:     src/comps/yaskawa_abs.c (the decode interrupt below rt)
+- Status:   Fixed (4 h soak hw-20261209-104827 PASS)
+- Symptom:  4 h soak under LinuxCNC at 300 mm/s, cycle 30 (20 min): hm2 "Smart
+  Serial Comms Error ... Port 0 will be stopped", joint 0 following error,
+  machine off; the USB console gone at the same moment. The drive's crash
+  record: watchdog (hang), rt in reslimit0, no nrt function, uptime 1210 s.
+- Cause:    the decode interrupt (priority 4, below rt, above the main loop) took
+  whatever time rt left. Under load it started too late to finish, rt
+  preempted it and decoded inline (longer), the next one started later still
+  and was thrown away too: once in that loop the interrupt burned all of rt's
+  idle time and the main loop, which feeds the watchdog, got none for 2 s.
+  Not caught in the act (the counters didn't exist yet). In the next soak
+  the interrupt missed its window only at start-up (dec_skip 214, late_seq
+  362 in the first minute); in the 4 h after that dec_skip rose by 1 and
+  late_seq not at all.
+- Fix:      the interrupt only starts what it can finish: rt records its start
+  (rt_t0) and a deadline (the period less 65 us); past it the interrupt gives
+  up at once (dec_skip) and rt decodes inline, as before the interrupt. No
+  host test: interrupt timing on the F4; the test is the hwtest soak
+  (`run_soak.sh hw --hours 4`, SOAK_MAX_VEL=300): FAIL at 20 min before,
+  PASS 4 h after (366 cycles, 0 fault recoveries, rt max 182 us).
+
 ## 2026-12-08  Flash: 1.6 KB left of the application area; the pin name table was 51 KB
 - Area:     shared/hal.h (pin_t), shared/hal.c, src/hal_tbl.c (tools/create_hal_tbl.py)
 - Status:   Fixed

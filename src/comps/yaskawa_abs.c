@@ -84,7 +84,8 @@ HAL_PIN(dec_late);  // rt decoded inline: the interrupt's result missing or not 
 HAL_PIN(late_seq);  // of those: no result for the last request (the interrupt didn't finish)
 HAL_PIN(late_n);    // of those: a result with other edges (not a good frame with <= 4 trailing ones; n - the interrupt's n: late_dn)
 HAL_PIN(late_dn);
-HAL_PIN(no_turn);   // rt found no turnaround for the last request (the capture never started)
+HAL_PIN(no_turn);
+HAL_PIN(dec_skip);  // the interrupt gave up: too little of the rt cycle left to decode (rt decodes it)   // rt found no turnaround for the last request (the capture never started)
 
 #define YAB_RXN 600
 #define YAB_TXN 128
@@ -114,6 +115,9 @@ struct yaskawa_abs_ctx_t {
   volatile uint32_t dec_seq;  // the request the result is for (published last)
   volatile int dec_k, dec_n, dec_nb;
   volatile float dec_us;
+  volatile uint32_t rt_t0;     // SysTick at this comp's rt start (early in rt)
+  volatile uint32_t deadline;  // SysTick ticks after rt_t0 by which a decode must be done
+  volatile uint32_t skips;     // the interrupt gave up (dec_skip)
   uint8_t dec_bytes[24];
 };
 
@@ -308,10 +312,21 @@ void DMA2_Stream1_IRQHandler(void) {
 #define YAB_POLL_TICKS (1 * YAB_US_TICKS)
 #define YAB_QUIET_SYSTICKS (2 * YAB_US_TICKS)
 #define YAB_WAIT_SYSTICKS (150 * YAB_US_TICKS)
+#define YAB_DEC_RESERVE_US 65.0f  // a decode (~33 us, ~40 with interrupts), rt_t0 ~10 us into rt, a margin
 
 static inline uint32_t ticks_since(uint32_t t0) {  // SysTick counts down
   uint32_t t1 = SysTick->VAL;
   return t0 >= t1 ? t0 - t1 : t0 + SysTick->LOAD + 1 - t1;
+}
+
+// The decode only where it can be done before the next rt. Under load it
+// started too late, rt preempted it and decoded inline (longer), the next
+// one started later still and was thrown away too: the interrupt took all of
+// rt's idle time, the main loop starved and the watchdog reset the drive
+// (soak, 20 min, 2026-12-09). Past the deadline it gives up (dec_skip) and
+// rt decodes inline, as before the interrupt.
+static inline int yab_past_deadline(struct yaskawa_abs_ctx_t *ctx) {
+  return ticks_since(ctx->rt_t0) > ctx->deadline;
 }
 
 // the decode, below rt (see the top). rt may preempt it; a result for an
@@ -327,6 +342,10 @@ void HASH_RNG_IRQHandler(void) {
   }
   if(ctx->dump_want && !ctx->dump_ready) {
     return;  // a dump wants the edges as captured: rt copies, then decodes
+  }
+  if(yab_past_deadline(ctx)) {
+    ctx->skips++;
+    return;
   }
   // the reply's end: the edge count steady for 2 us. Timed by SysTick (the
   // core's own, no bus traffic), NDTR looked at once a microsecond: polling
@@ -344,6 +363,10 @@ void HASH_RNG_IRQHandler(void) {
     if(!ctx->started || ctx->req_seq != seq || !(FB0_ENC_TIM->CR1 & TIM_CR1_CEN) || it > 400000) {
       return;
     }
+    if(yab_past_deadline(ctx)) {
+      ctx->skips++;
+      return;
+    }
     uint32_t nd2 = DMA1_Stream7->NDTR;
     if(nd2 != nd) {
       nd       = nd2;
@@ -354,6 +377,10 @@ void HASH_RNG_IRQHandler(void) {
     if(ticks_since(t_start) >= YAB_WAIT_SYSTICKS) {
       break;
     }
+  }
+  if(yab_past_deadline(ctx)) {  // the decode can't be cut short: check before it
+    ctx->skips++;
+    return;
   }
   int n = YAB_RXN - (int)nd;
   uint8_t bytes[24] = {0};
@@ -469,6 +496,13 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   struct yaskawa_abs_ctx_t *ctx      = (struct yaskawa_abs_ctx_t *)ctx_ptr;
   struct yaskawa_abs_pin_ctx_t *pins = (struct yaskawa_abs_pin_ctx_t *)pin_ptr;
   uint32_t t0 = SysTick->VAL;
+  ctx->rt_t0  = t0;
+  // the decode interrupt must be done this long after rt started: a period
+  // less what a decode takes (~33 us, with interrupts ~40) and a margin
+  {
+    float lim = period * 1e6f - YAB_DEC_RESERVE_US;
+    ctx->deadline = lim > 0.0f ? (uint32_t)(lim * (float)YAB_US_TICKS) : 0;
+  }
   // the last capture stopped (the reply long over: ~35 us of the 200)
   int had = ctx->started;
   if(!had && ctx->req_seq > 0 && PIN(enable) > 0.0f) {
@@ -501,6 +535,7 @@ static void rt_func(float period, void *ctx_ptr, hal_pin_inst_t *pin_ptr) {
   ctx->pre = pre;
   // the next request out now, into the other buffer; decoding meanwhile
   ctx->dec_on   = PIN(dec_irq) > 0.0f;
+  PIN(dec_skip) = (float)ctx->skips;
   uint32_t last = ctx->req_seq;  // the request the capture in buffer k is for
   if(PIN(enable) > 0.0f) {
     ctx->sel = k ^ 1;
