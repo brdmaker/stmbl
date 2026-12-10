@@ -18,6 +18,9 @@ cd hwtest/suite
 **On `hw` the motor moves** (X ±300 mm at up to 500 mm/s, the
 `hwtest/burnin` machine) and the drive is crashed and reset on purpose.
 The machine must be safe to move. LinuxCNC and halrun must not be running.
+For a motor slower than 500 mm/s set `HWTEST_MAX_VEL` (the bench's SGMAH
+and SEW CMP40M at 202 V: `HWTEST_MAX_VEL=300`); without it the motion
+cases fail on a following error.
 
 Setup once (as for `hwtest/burnin-sim`):
 ```sh

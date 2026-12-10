@@ -32,11 +32,11 @@ net s1 $P.stbl.0.0.vel_fb sampler.0.pin.1
 net s2 $P.sserial.port-0.port_state sampler.0.pin.2
 net s3 $P.sserial.port-0.fault-count sampler.0.pin.3
 start
-loadusr -w sleep $((N * 4 + 15))
+loadusr -w sleep $((N * 6 + 60))  # outlives the restarts (halcmd is slow on the Pi): +15 cut the last ones off
 H
 halrun -f $T/run.hal > $T/run.log 2>&1 & HR=$!
 for i in $(seq 60); do halcmd getp $P.stbl.0.0.pos_fb >/dev/null 2>&1 && break; sleep 0.5; done; sleep 1
-timeout $((N * 4 + 5)) halsampler -t > $T/samples.txt 2>/dev/null & SP=$!
+timeout $((N * 6 + 30)) halsampler -t > $T/samples.txt 2>/dev/null & SP=$!
 for k in $(seq $N); do
   halcmd setp $P.sserial.port-0.run 0; sleep 0.8; setd 1; sleep 0.2
   halcmd setp $P.sserial.port-0.run 1; sleep 2.5
