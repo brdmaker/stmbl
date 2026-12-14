@@ -1430,6 +1430,14 @@ Entry format:
   recovered it and the rerun passed (5 enable cycles, motion, all USB).
   `usbdiag` puts the state in `errlog`. `tools/ssflash.sh` finds the drive
   by its by-id link (it came back as ttyACM1, ssburn failed on ttyACM0).
+  2026-12-14, SGMAH 4 h soak (hw-20261214-131607, 300 mm/s, ordinary
+  currents): stalled at 2.31 h (`hal` no answer), soak FAIL; 4 earlier soaks
+  of 2.4-4 h never did. usbdiag over smart-serial: drive fine (up 2:25, fault
+  0), dtr 0, tx state 1, dieptsiz 1 packet / 0 bytes armed, diepint 0x80 (no
+  NAK, no ITTXFE: the host sent no IN tokens at all), 4.9 M bytes dropped.
+  The Pi's kernel logged nothing. Reopening the port didn't help; a host-side
+  re-enumeration (authorized 0/1) did, and held: 20 of 20 commands and a
+  --dump after it, no drive reboot. So not only "under large current".
 
 ## 2026-10-29  Wizard: a lost deleteconf doubled the config; messages broke acks
 - Area:    `servoterm-cli/setup/su_conf.c` (`su_conf_write`)
