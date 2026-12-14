@@ -45,6 +45,7 @@ host/test_iabs
 host/test_conf_append
 host/test_ringbuf
 host/test_hal_stop
+host/test_hal_reset
 host/test_f3_safety
 host/test_encf_frame
 host/test_encf_req
