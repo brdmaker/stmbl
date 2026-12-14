@@ -1148,7 +1148,7 @@ static int fw_update(int fd, const char *path, int apply) {
   const char *r = fw_cmd(fd, cmd, 5.0);
   long off = 0;
   if(!r || strncmp(r, "fw ok", 5)) {
-    fprintf(stderr, "servoterm-cli: fwbegin: %.*s\n", r ? (int)strcspn(r, "\n") : 7, r ? r : "no reply");
+    fprintf(stderr, "servoterm-cli: fwbegin: %.*s\n", r ? (int)strcspn(r, "\n") : 8, r ? r : "no reply");
     free(img);
     return -1;
   }

@@ -209,6 +209,15 @@ Entry format:
   yab_delaysweep.sh): 40 us 261 bad of 393 000, 45 6, 48 0, 50 0; 40
   stop/start cycles at 48: 1 frame error. Pins no_turn, late_seq, late_n
   and late_dn count the decode's fallbacks and their reasons.
+- Update 2026-12-14: reproduced with the drive alone (no hm2 traffic):
+  tx_delay 30 loses 35-60 % of polls (noreply, 0 frame_er), 48 none. Sweep:
+  18-34 us bad (20-45 %), 12-16 and 36-48 good. Ruled out: io0 (moved to the
+  end of rt the window stays, 26-34 us, plus 50-60 us; an earlier "io0 first:
+  30 us clean" didn't hold), and ADC3's conversion (a test build without it,
+  and with PC2's 144-cycle sample cut to 3: unchanged). The window doesn't
+  follow a component and fails only some polls: something asynchronous, or
+  a phase against the frt / another timer. Needs a scope or logic analyser
+  on the Z pair and TXEN (125 ns chips); the bench has none.
 
 ## 2026-12-07  sserial: index_out taken from a process-data frame with a bad CRC
 - Area:     src/comps/sserial.c (process-data RPC)
@@ -2192,6 +2201,18 @@ Entry format:
 - Fix:     Not done. Ideas: answer the packet on the next frt tick instead of
   spinning; measure the real deadline from DMA2_Stream0 NDTR at ISR entry
   and exit; sum adc0's packed 16-bit samples with __UADD16 (~30 us less).
+- Update 2026-12-14 (SGMAH, f92b5525/729ff32a, reply_mode 1, decode IRQ):
+  the max is 122 us from power-on and stays there with the drive alone
+  (console, dumps). It jumps to ~182 us within 1 s of hm2 loading (the link
+  start), then never rises again: yaskawa_abs0's max 17 -> 59 us, dec_skip
+  +213, late_seq +357 in that second. The hm2 setup traffic (sserial idle
+  IRQ, priority 2) makes rt end late, the decode interrupt misses its
+  deadline, the next rt decodes inline (+42 us) and so ends late too: a chain
+  that runs until a short cycle breaks it. That's the 183 us the suite and
+  soaks report. The steady-state max under motion is not known: nothing
+  resets the maxima after start (a `hal` reset would show it). Options: a
+  max reset; or, once the interrupt missed, keep the last position for that
+  poll instead of the inline decode (rt ~125 us; costs frames at link start).
 
 ## 2026-10-14  rlpsij on the simulated drive: bad psi/J, overspeed in state 5
 - Area:    `shared/comps/rlpsij.c`, tested via `servoterm-cli --autotune`

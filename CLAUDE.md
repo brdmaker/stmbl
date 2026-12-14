@@ -61,7 +61,7 @@ Always use the repo's make targets, never your own `dfu-util`, `st-flash`,
 
 | Target | How | When |
 |---|---|---|
-| `make update` | in-band: the running application stages the image over its console, the bootloader copies it (`servoterm-cli --update`). `DEV=` the console: `/dev/ttyACM0` (USB, ~90 s) or sserialterm's pty (the smart-serial console, ~14 min) | the usual way |
+| `make update` | in-band: the running application stages the image over its console, the bootloader copies it (`servoterm-cli --update`). Without `DEV=` it finds the drive on USB by its id (~90 s; a fixed `/dev/ttyACMn` can be another device, e.g. the PPK2); `DEV=` sserialterm's pty: the smart-serial console (~14 min) | the usual way |
 | `make ssburn` | recovery path: `sserialboot`, then LinuxCNC's `setsserial` through the bootloader's smart-serial loader (`tools/ssflash.sh`, `--in-loader` for a drive already in its loader). LinuxCNC and halrun must not run | alternate it with `make update` (e.g. every other flash) |
 | `make btburn` | F4 application over USB DFU (ST's ROM) | backup only: firmware without fwup / the loader, a smart-serial flash failed, or a change to the update path itself is being brought up |
 | `make boot_btburn`, `make f3_btburn`, `make f3_boot_btburn` | F4 bootloader, F3 application, F3 bootloader over DFU | always (setsserial never writes block 0, the bootloader) |
