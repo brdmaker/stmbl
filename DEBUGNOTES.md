@@ -2213,6 +2213,12 @@ Entry format:
   resets the maxima after start (a `hal` reset would show it). Options: a
   max reset; or, once the interrupt missed, keep the last position for that
   poll instead of the inline decode (rt ~125 us; costs frames at link start).
+  `hal reset` added (host test test_hal_reset): with the link running and the
+  drive idle, the max after a reset is ~132 us (66 %), no further dec_skip.
+  The soak keeps the start's max as rt_start_max_us and resets after its
+  first check; the suite records lcnc_rt_start_max_us and resets in t_link.
+  Suite LinuxCNC phase (hw-20261214, motion at 300 mm/s, console traffic,
+  enable cycles): link start 182 us, running max 143.3 us (72 %).
 
 ## 2026-10-14  rlpsij on the simulated drive: bad psi/J, overspeed in state 5
 - Area:    `shared/comps/rlpsij.c`, tested via `servoterm-cli --autotune`

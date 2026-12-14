@@ -33,7 +33,7 @@ already be running.
 |---|---|---|
 | During each cycle | LinuxCNC following error, 50 Hz | `ferror` over `--max-ferror` (0.5 mm); LinuxCNC errors (`lcnc_message`), for example its own following-error limit. LinuxCNC's "Unexpected realtime delay" (the Pi's servo thread was late) is `host_rt_delay`, info only. |
 | After each cycle | following error at rest after `--settle` (0.5 s) | `ferror_rest` over `--max-ferror-rest` (0.02 mm) |
-| After each cycle | `hal`: HAL state, rt load and worst case | `hal_state` not `HAL_OK2` (with the full `hal` output); `rt_load_high` (info) above 90% of the period |
+| After each cycle | `hal`: HAL state, rt load and worst case. The first check (and the first after a drive reboot) keeps the max since start as `rt_start_max_us` (the smart-serial link start's peak, ~182 µs) and sends `hal reset`, so `rt_max_us` is the running worst case (firmware without `hal reset`: the max since start, as before) | `hal_state` not `HAL_OK2` (with the full `hal` output); `rt_load_high` (info) above 90% of the period |
 | After each cycle | `uptime` | `drive_reboot` when it goes backwards |
 | After each cycle | `fault0.state`, `fault0.fault` | `drive_fault` with the fault name |
 | After each cycle | `hv0.dc_volt` | `dc_volt` more than `--dc-tol` (5%) off the first reading |

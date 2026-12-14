@@ -370,6 +370,20 @@ def health_check(run, con, cycle):
     fs, fc = pins.get("fault0.state"), pins.get("fault0.fault")
     dc, hvt, mt, pe = (pins.get("hv0.dc_volt"), pins.get("hv0.hv_temp"),
                        pins.get("iit0.temp"), pins.get("pid0.pos_error"))
+    # The max since the drive started holds the smart-serial link start's peak
+    # (~182 us, DEBUGNOTES 2026-10-14 "rt worst case"): kept as rt_start_max_us,
+    # then `hal reset` (firmware with it), so rt_max_us is the running worst case.
+    # Again after a drive reboot (uptime went back)
+    rebooted = uptime is not None and run.baseline.get("_uptime") is not None and uptime + 2 < run.baseline["_uptime"]
+    if rt_max is not None and (not run.baseline.get("_rt_reset_tried") or rebooted):
+        run.baseline["_rt_reset_tried"] = True
+        try:
+            reset_ok = any("maxima reset" in l for l in con.command("hal reset"))
+        except ConsoleError:
+            reset_ok = False
+        if reset_ok:
+            run.baseline["rt_start_max_us"] = max(run.baseline.get("rt_start_max_us", 0.0), rt_max)
+            rt_max = None  # the start-up's: not the running worst case
     run.stat("rt_max_us", rt_max)
     run.stat("dc_volt", dc)
     run.stat("hv_temp", hvt)

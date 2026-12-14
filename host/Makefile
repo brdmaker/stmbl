@@ -141,6 +141,9 @@ test_ringbuf: tests/test_ringbuf.c ../shared/ringbuf.c ../shared/ringbuf.h
 test_hal_stop: tests/test_hal_stop.c ../shared/hal.c ../shared/hal.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wno-format -I../shared -o $@ tests/test_hal_stop.c -lm
 
+test_hal_reset: tests/test_hal_reset.c ../shared/hal.c ../shared/hal.h
+	$(CC) -O2 -g -std=gnu11 -Wall -Wno-format -I../shared -o $@ tests/test_hal_reset.c -lm
+
 test_f3_safety: tests/test_f3_safety.c ../shared/f3_safety.h ../shared/wdog.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -o $@ tests/test_f3_safety.c
 
@@ -194,7 +197,7 @@ test_lbp_mem: tests/test_lbp_mem.c ../shared/lbp_mem.h
 
 # Self-checking suite (tests/*.test, see tests/run_tests.py); fails on any
 # unmet expectation.
-check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs test_lbp_mem
+check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_hal_reset test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs test_lbp_mem
 	@./test_lbp_mem
 	@./test_iabs
 	@./test_cdc_in
@@ -206,6 +209,7 @@ check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader
 	@./test_encf_req
 	@./test_ringbuf
 	@./test_hal_stop
+	@./test_hal_reset
 	@./test_f3_safety
 	@./test_conf_append
 	@./test_fanuc1p

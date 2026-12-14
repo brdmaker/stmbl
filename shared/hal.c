@@ -155,7 +155,31 @@ void hal_term_print_state() {
   }
 }
 
+// the timing maxima (rt, frt, nrt, and each function's) start again: `hal reset`.
+// The max since start holds start-up's peaks (the smart-serial link start:
+// DEBUGNOTES 2026-10-14 "rt worst case"); after a reset it shows the running
+// worst case. Called from the main loop: rt and frt preempt it, never the
+// other way round, so their MAX() updates aren't split
+void hal_reset_max(void) {
+  for(int j = 0; j < hal.comp_inst_count; j++) {
+    hal.comp_insts[j].rt_max_ticks  = 0;
+    hal.comp_insts[j].frt_max_ticks = 0;
+    hal.comp_insts[j].nrt_max_ticks = 0;
+  }
+  hal.rt_max_ticks  = 0;
+  hal.frt_max_ticks = 0;
+  hal.nrt_max_ticks = 0;
+}
+
 void hal_term_print_info(char *ptr) {
+  while(ptr && *ptr == ' ') {
+    ptr++;
+  }
+  if(ptr && !strncmp(ptr, "reset", 5)) {
+    hal_reset_max();
+    printf("hal: timing maxima reset\n");
+    return;
+  }
   printf("######## hal info ########\n");
   printf("HAL_MAX_COMPS %lu/%i\n", hal.comp_inst_count, HAL_MAX_COMPS);
   printf("HAL_MAX_PINS %lu/%i\n", hal.pin_inst_count, HAL_MAX_PINS);
@@ -263,7 +287,7 @@ void hal_term_print_info(char *ptr) {
   }
 }
 
-COMMAND("hal", hal_term_print_info, "print HAL stats");
+COMMAND("hal", hal_term_print_info, "print HAL stats; hal reset: the timing maxima start again");
 
 
 uint32_t load_comp(hal_comp_t *comp) {

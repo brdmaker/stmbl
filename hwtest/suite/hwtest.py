@@ -808,6 +808,15 @@ def t_link(ctx):
     need(L.hal.get_value("sserialterm.0.active"), "sserialterm.0.active is 0")
     p = ctx.pins(ctx.a.usb, "fault0.fault")
     need(p.get("fault0.fault") == 0, "drive fault %s with LinuxCNC running" % p.get("fault0.fault"))
+    # the link start's rt peak (~182 us: DEBUGNOTES 2026-10-14 "rt worst case")
+    # recorded, then the maxima start again (`hal reset`), so t_rt reports the
+    # worst case of running LinuxCNC, not of its start
+    h = hal_info(ctx, ctx.a.usb)
+    if h["rt_max"] is not None:
+        ctx.m("lcnc_rt_start_max_us", h["rt_max"])
+        rc, out = ctx.cli(ctx.a.usb, "-c", "hal reset")
+        ctx.rt_reset = rc == 0 and "maxima reset" in out
+        return "link start: rt max %.1f us%s" % (h["rt_max"], ", maxima reset" if ctx.rt_reset else "")
 
 
 @test("lcnc", "smart-serial console: pin write and read back")
@@ -1062,7 +1071,8 @@ def t_rt(ctx):
     ctx.m("lcnc_frt_max_us", h["frt_max"])
     need(h["rt_max"] < ctx.a.rt_fail * h["rt_period"], "rt max %.1f us of %.0f" % (h["rt_max"], h["rt_period"]))
     note = " (above %.0f%%: see DEBUGNOTES rt worst case)" % (ctx.a.rt_note * 100) if h["rt_max"] > ctx.a.rt_note * h["rt_period"] else ""
-    return "rt max %.1f us, frt max %.1f us%s" % (h["rt_max"], h["frt_max"] or 0, note)
+    since = " since the link start" if getattr(ctx, "rt_reset", False) else ""
+    return "rt max %.1f us%s, frt max %.1f us%s" % (h["rt_max"], since, h["frt_max"] or 0, note)
 
 
 @test("lcnc", "Pi side: servo thread and the card's read/write times (SPI driver)", targets=("hw",))

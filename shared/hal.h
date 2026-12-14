@@ -197,6 +197,7 @@ void hal_init(float rt_period, float frt_period);
 void hal_start();
 void hal_stop();
 void hal_run_rt();
+void hal_reset_max(void);  // `hal reset`: the timing maxima start again
 void hal_run_frt();
 void hal_run_nrt();
 uint32_t hal_parse(char *cmd);
