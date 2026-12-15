@@ -55,6 +55,11 @@ class DriveConsole:
         self.lines = []  # complete text lines not yet consumed
         self.unsolicited = []
         self.last_text = 0.0  # time of the last text byte (scope frames don't count)
+        # the USB stall (DEBUGNOTES 2026-10-29 "USB console stops sending"): the
+        # host stops polling the drive's IN endpoint; a host-side re-enumeration
+        # revives it. on_reenum(msg) records each one; reenum_left caps them
+        self.reenum_left = 0
+        self.on_reenum = None
 
     def open(self, wait=30.0):
         end = time.time() + wait
@@ -111,10 +116,45 @@ class DriveConsole:
             if time.time() - self.last_text > quiet:
                 break
 
+    def usb_device(self):
+        """The USB device's sysfs directory for this port, or None (a pty)."""
+        try:
+            tty = os.path.basename(os.path.realpath(self.port))
+            d = os.path.realpath("/sys/class/tty/%s/device/.." % tty)
+            return d if os.path.exists(os.path.join(d, "authorized")) else None
+        except OSError:
+            return None
+
+    def reenumerate(self):
+        """Host-side USB re-enumeration (authorized 0, then 1), then reopen."""
+        d = self.usb_device()
+        if not d:
+            return False
+        self.close()
+        a = os.path.join(d, "authorized")
+        r = os.system("sudo -n sh -c 'echo 0 > %s; sleep 1; echo 1 > %s'" % (a, a))
+        return r == 0 and self.open(wait=15.0)
+
     def command(self, cmd, quiet=0.25, total=5.0):
         """Send one command line, return the text lines that came back.
 
-        Raises ConsoleError when the port is gone or nothing came back."""
+        A USB console that stopped answering is re-enumerated once and the
+        command sent again (while reenum_left lasts). Raises ConsoleError when
+        the port is gone or nothing came back."""
+        try:
+            return self._command(cmd, quiet, total)
+        except ConsoleError as e:
+            if not self.ser or self.reenum_left <= 0 or not self.usb_device():
+                raise
+            self.reenum_left -= 1
+            ok = self.reenumerate()
+            if self.on_reenum:
+                self.on_reenum("%s; USB re-enumerated%s" % (e, "" if ok else ": failed"))
+            if not ok:
+                raise
+            return self._command(cmd, quiet, total)
+
+    def _command(self, cmd, quiet=0.25, total=5.0):
         if not self.ser:
             raise ConsoleError("not connected")
         try:
@@ -250,6 +290,7 @@ class Run:
         lines.append("| Config read-back checks | %d ok, %d bad |" % tuple(self.config_checks))
         lines.append("| Console long-line checks | %d ok, %d bad |" % tuple(self.console_checks))
         lines.append("| Fault recoveries | %d |" % self.recoveries)
+        lines.append("| USB console stalls (re-enumerated) | %d |" % sum(1 for e in self.events if e[1] == "usb_reenum"))
         for comp, tot in sorted(self.fb_totals.items()):
             good, errs = FB_COUNTERS[comp]
             n_err = sum(tot[k] for k in errs)
@@ -726,6 +767,8 @@ def main():
     p.add_argument("--settle", type=float, default=0.5, help="s at rest before the rest error is read")
     p.add_argument("--cycle-timeout", type=float, default=300.0)
     p.add_argument("--reconnect-wait", type=float, default=30.0)
+    p.add_argument("--usb-reenum-max", type=int, default=3,
+                   help="USB console stalls healed by a host-side re-enumeration (event usb_reenum) before one fails the run")
     p.add_argument("--strict-console", action="store_true",
                    help="treat a garbled config transfer (re-read fine) as a failure")
     a = p.parse_args(os.environ.get("SOAK_ARGS", "").split() if len(sys.argv) <= 1 else None)
@@ -736,6 +779,8 @@ def main():
     run = Run(a)
     open(os.path.join(run.dir, "args.json"), "w").write(json.dumps(vars(a), indent=1))
     con = DriveConsole(a.port, run.console_log)
+    con.reenum_left = a.usb_reenum_max
+    con.on_reenum = lambda msg: run.event("usb_reenum", msg, failure=False)
     if not con.open(wait=a.reconnect_wait):
         run.stop_reason = "console not found"
         run.event("console_open", "cannot open %s" % a.port)

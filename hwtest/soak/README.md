@@ -40,7 +40,7 @@ already be running.
 | After each cycle | `hv0.hv_temp`, `iit0.temp` | over `--max-hv-temp` (70 °C), `--max-mot-temp` (80 °C) |
 | After each cycle | the feedback driver's frame counters (`yaskawa_abs0`, `fanuc_tw0`: good frames, CRC / frame or sync / no-reply errors), the interval since the last check | `fb_errors` over `--max-fb-err-pct` (0.01 %) of the interval's frames; fewer errors: info. Totals in the summary (`Feedback ...` row), per check in `health.csv` (`fb_ok`, `fb_err`). The drive itself faults only after several bad frames in a row, so a lossy link passed a soak before (2026-11-24) |
 | Any time | text the drive sends on its own | `ERROR …` lines; `INFO …` lines are logged as info |
-| Any time | console answers | `console_no_answer`; USB gone: reconnect for 30 s, else the run ends |
+| Any time | console answers | `console_no_answer`; USB gone: reconnect for 30 s, else the run ends. A USB console that stopped answering (the host stopped polling it: DEBUGNOTES 2026-10-29 "USB console stops sending") is re-enumerated from the Pi (sysfs `authorized` 0/1, `sudo -n`) and the command sent again: `usb_reenum` (info), counted in the summary as "USB console stalls", at most `--usb-reenum-max` (3) a run; past that, `console_no_answer`. Test: `test_reenum.py` on the drive |
 | Every `--config-every` (10) cycles | `showconf` compared with the first read | `config_changed` if it differs twice; one bad read that a re-read fixes is `config_readback` (a transfer error; info unless `--strict-console`) |
 | Every `--console-every` cycles (off) | an 88-character line, then `conf0.r` | `console_long_line` unless the drive drops the line with its error and still answers. Needs firmware v0.9.18-243 or later. |
 
