@@ -1399,7 +1399,7 @@ Entry format:
 - Area:    `lib/STM32_USB_Device_Library-1.2.0/Class/cdc/src/usbd_cdc_core.c`,
   `src/usb_cdc.c`, `servoterm-cli/setup/su_link.c`
 - Status:  Open (the stall under current; the wizard reconnects, smart-serial
-  avoids it)
+  avoids it). Fixed 2026-12-16: the wedge after a re-enumeration or bus reset
 - Symptom: `/dev/ttyACM0` stays, the console sends nothing, the drive runs
   on and still takes input. Only under large motor currents: the wizard's
   id_mot (10000 rad/s^2) stalled it every run; 2400 queries over 27 min of
@@ -1438,6 +1438,28 @@ Entry format:
   The Pi's kernel logged nothing. Reopening the port didn't help; a host-side
   re-enumeration (authorized 0/1) did, and held: 20 of 20 commands and a
   --dump after it, no drive reboot. So not only "under large current".
+  2026-12-15/16: the root cause, on the drive. The next soak's first command
+  got no answer, and nothing revived it: deconfigures, a real port reset
+  (USBDEVFS_RESET), reopening. usbdiag (now with the core registers): IN
+  endpoint enabled, not NAKing, one 64-byte packet armed, no global IN NAK,
+  but FIFO 1 held 316 bytes (dtxfsts 0x31 of 0x80 words free). ST's driver
+  leaves an armed IN transfer and its FIFO's packets through a deconfigure
+  (USB_OTG_EPDeactivate only clears USBAEP) and a bus reset (only FIFO 0 is
+  flushed); usbd_cdc_Init then armed the next transfer on top of them, and
+  the core sent nothing again. My soak recovery (re-enumerate) could cause
+  it: 12-15 the stall began right after test_reenum.py. Reproduced in 2
+  rounds of hwtest/timing/usb_reenum.py (port closed 0 s, deconfigure).
+- Fix (2026-12-16): cdc_in_abort() (NAK, disable if armed, flush FIFO 1)
+  in usbd_cdc_Init and usbd_cdc_DeInit, shared with cdc_tx_heal's abort.
+  Test: hwtest/timing/usb_reenum.py, 30 rounds of port closed 0/5/30 s then
+  nothing / deconfigure / port reset: 30 of 30 answer at once (dead for good
+  at round 2 before). The suite's usb checks pass (1000 port closes: healed
+  35 once, right after those tests, then 0). A first command after a
+  re-enumeration needs a leading newline: ModemManager probes the new
+  device with AT...\r, a half line the next command is glued to (the soak
+  console sends one on open). The original stall (12-14, after 2.3 h, no
+  re-enumeration before it) is not explained by this: watch the next soaks
+  with `usbdiag`'s core line.
 
 ## 2026-10-29  Wizard: a lost deleteconf doubled the config; messages broke acks
 - Area:    `servoterm-cli/setup/su_conf.c` (`su_conf_write`)

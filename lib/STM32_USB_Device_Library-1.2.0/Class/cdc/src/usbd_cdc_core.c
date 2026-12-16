@@ -433,11 +433,16 @@ __ALIGN_BEGIN uint8_t usbd_cdc_OtherCfgDesc[USB_CDC_CONFIG_DESC_SIZ]  __ALIGN_EN
   * @retval status
   */
 static void cdc_tx_reset(void);
+static void cdc_in_abort(USB_OTG_CORE_HANDLE *core);
 
 uint8_t  usbd_cdc_Init (void  *pdev, 
                                uint8_t cfgidx)
 {
   uint8_t *pbuf;
+
+  /* stmbl: nothing left armed or in FIFO 1 from before (a bus reset or a
+     deconfigure leaves both: cdc_in_abort) */
+  cdc_in_abort((USB_OTG_CORE_HANDLE *)pdev);
 
   /* Open EP IN */
   DCD_EP_Open(pdev,
@@ -489,6 +494,7 @@ uint8_t  usbd_cdc_Init (void  *pdev,
 uint8_t  usbd_cdc_DeInit (void  *pdev, 
                                  uint8_t cfgidx)
 {
+  cdc_in_abort((USB_OTG_CORE_HANDLE *)pdev);  /* stmbl: see usbd_cdc_Init */
   /* Open EP IN */
   DCD_EP_Close(pdev,
               CDC_IN_EP);
@@ -773,6 +779,29 @@ static int cdc_wait_int(USB_OTG_CORE_HANDLE *core, uint32_t ep, uint32_t bit)
   return -1;
 }
 
+/* stmbl: the IN endpoint stopped and its FIFO emptied: NAK, disable (if
+   armed), flush. ST's driver leaves both on a deconfigure (EPDeactivate
+   only clears USBAEP) and on a bus reset (only FIFO 0 is flushed): a
+   transfer armed before it stayed armed, its packets stayed in FIFO 1, and
+   the new configuration armed the next transfer on top of them. The core
+   then sent nothing, for good, through re-enumerations and port resets
+   (DEBUGNOTES 2026-10-29, 2026-12-16; hwtest/timing/usb_reenum.py). */
+static void cdc_in_abort(USB_OTG_CORE_HANDLE *core)
+{
+  uint32_t ep  = CDC_IN_EP & 0x7F;
+  uint32_t ctl = USB_OTG_READ_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL);
+  if (ctl & DEPCTL_EPENA)
+  {
+    USB_OTG_WRITE_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL, (ctl & ~DEPCTL_EPENA) | DEPCTL_SNAK);
+    cdc_wait_int(core, ep, DIEPINT_INEPNE);
+    ctl = USB_OTG_READ_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL);
+    USB_OTG_WRITE_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL, ctl | DEPCTL_EPDIS | DEPCTL_SNAK);
+    cdc_wait_int(core, ep, DIEPINT_EPDISD);
+  }
+  USB_OTG_FlushTxFifo(core, ep);  /* FIFO n is endpoint n's here (TXFNUM) */
+  USB_OTG_MODIFY_REG32(&core->regs.DREGS->DIEPEMPMSK, 1u << ep, 0);
+}
+
 static void cdc_tx_reset(void)
 {
   USB_Tx_State       = USB_CDC_IDLE;
@@ -821,12 +850,7 @@ static void cdc_tx_heal(void *pdev)
   starved_frames = 0;
   usb_tx_healed++;
   /* abort: NAK, then disable, then flush its FIFO */
-  USB_OTG_WRITE_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL, (ctl & ~DEPCTL_EPENA) | DEPCTL_SNAK);
-  cdc_wait_int(core, ep, DIEPINT_INEPNE);
-  ctl = USB_OTG_READ_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL);
-  USB_OTG_WRITE_REG32(&core->regs.INEP_REGS[ep]->DIEPCTL, ctl | DEPCTL_EPDIS | DEPCTL_SNAK);
-  cdc_wait_int(core, ep, DIEPINT_EPDISD);
-  USB_OTG_FlushTxFifo(core, (ctl >> 22) & 0xF);
+  cdc_in_abort(core);
   /* send it again: back to the start of the transfer in flight */
   APP_Rx_ptr_out = cdc_last_ptr;
   APP_Rx_length += cdc_last_len;

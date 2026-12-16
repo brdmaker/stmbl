@@ -133,6 +133,7 @@ class DriveConsole:
         self.close()
         a = os.path.join(d, "authorized")
         r = os.system("sudo -n sh -c 'echo 0 > %s; sleep 1; echo 1 > %s'" % (a, a))
+        time.sleep(3.0)  # it answers 1.2-1.7 s after (udev, ModemManager's probe)
         return r == 0 and self.open(wait=15.0)
 
     def command(self, cmd, quiet=0.25, total=5.0):

@@ -43,6 +43,23 @@ void usbdiag(char *ptr) {
   errlog_note(2, ctl, siz, ints);
   printf("usb: dtr %u, tx state %u, sofs/20ms %lu, healed %lu, in %lu out %lu len %lu, dropped %lu, diepctl %08lx dieptsiz %08lx diepint %08lx\n",
          usb_dtr, USB_Tx_State, sofs, usb_tx_healed, APP_Rx_ptr_in, APP_Rx_ptr_out, APP_Rx_length, usb_tx_dropped, ctl, siz, ints);
+  // the core around the IN endpoint (DEBUGNOTES 2026-10-29 "USB console stops
+  // sending": 2026-12-15 it stayed silent through a bus reset): a global IN
+  // NAK (DCTL GINSTS), the FIFO's space (DTXFSTS), the empty-FIFO interrupt
+  // mask (DIEPEMPMSK), pending core interrupts (GINTSTS / GINTMSK)
+  USB_OTG_GREGS *g = USB_OTG_dev.regs.GREGS;
+  USB_OTG_DREGS *d = USB_OTG_dev.regs.DREGS;
+  uint32_t dctl = USB_OTG_READ_REG32(&d->DCTL), dsts = USB_OTG_READ_REG32(&d->DSTS);
+  uint32_t gsts = USB_OTG_READ_REG32(&g->GINTSTS), gmsk = USB_OTG_READ_REG32(&g->GINTMSK);
+  uint32_t emp = USB_OTG_READ_REG32(&d->DIEPEMPMSK), fst = USB_OTG_READ_REG32(&USB_OTG_dev.regs.INEP_REGS[ep]->DTXFSTS);
+  uint32_t daint = USB_OTG_READ_REG32(&d->DAINT), damsk = USB_OTG_READ_REG32(&d->DAINTMSK);
+  uint32_t iemsk = USB_OTG_READ_REG32(&d->DIEPMSK), rst = USB_OTG_READ_REG32(&g->GRSTCTL);
+  uint32_t ctl0 = USB_OTG_READ_REG32(&USB_OTG_dev.regs.INEP_REGS[0]->DIEPCTL);
+  uint32_t txf = USB_OTG_READ_REG32(&g->DIEPTXF[ep - 1]), txf0 = USB_OTG_READ_REG32(&g->DIEPTXF0_HNPTXFSIZ);
+  errlog_note(3, dctl, gsts, gmsk);
+  errlog_note(4, emp, fst, daint);
+  printf("usb core: dctl %08lx dsts %08lx gintsts %08lx gintmsk %08lx diepempmsk %08lx dtxfsts %08lx daint %08lx daintmsk %08lx diepmsk %08lx grstctl %08lx diepctl0 %08lx dieptxf %08lx txf0 %08lx\n",
+         dctl, dsts, gsts, gmsk, emp, fst, daint, damsk, iemsk, rst, ctl0, txf, txf0);
 }
 COMMAND("usbdiag", usbdiag, "the USB console's send state, also into the error log");
 
