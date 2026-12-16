@@ -39,6 +39,7 @@ host/test_cur_offset
 host/test_bootloader
 host/test_bip
 host/test_stmblcan
+host/test_xcan
 host/test_vibproto
 host/test_wdog
 host/test_iabs
