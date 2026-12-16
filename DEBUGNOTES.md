@@ -1460,6 +1460,7 @@ Entry format:
   console sends one on open). The original stall (12-14, after 2.3 h, no
   re-enumeration before it) is not explained by this: watch the next soaks
   with `usbdiag`'s core line.
+  4 h soak hw-20261216-121759 on the fix (--usb-reenum-max 0): PASS, no stall.
 
 ## 2026-10-29  Wizard: a lost deleteconf doubled the config; messages broke acks
 - Area:    `servoterm-cli/setup/su_conf.c` (`su_conf_write`)
