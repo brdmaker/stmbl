@@ -1,22 +1,33 @@
 /*
- * stmblcan: stmbl drives over CAN from LinuxCNC on a Raspberry Pi, with
- * MCP2515 controllers driven directly over SPI from the servo thread
- * (docs/can_support.md). Polled, no interrupts, no SocketCAN in the loop.
+ * stmblcan: stmbl drives over CAN from LinuxCNC, the CAN controllers
+ * driven directly from the servo thread (docs/can_support.md). Polled, no
+ * interrupts, no SocketCAN in the loop. Two kinds of controller:
+ *   - MCP2515s on SPI (a Raspberry Pi): spi=
+ *   - the Zynq-7000's own PS CAN controllers (LinuxCNC on the EBAZ4205
+ *     board's ARM, hm2_soc_ol): zcan=can0,can1, the registers mapped
+ *     through /dev/mem once zcan_takeover.sh has unbound the kernel's
+ *     xilinx_can driver
  *
  *   loadrt stmblcan spi=/dev/spidev0.0,/dev/spidev0.1,/dev/spidev0.2 nodes=1,2:3,4:5,6
+ *   loadrt stmblcan zcan=can0,can1 nodes=1,2,3:4
  *   addf stmblcan.read  servo-thread     (first: the drives' feedback)
  *   ... motion, pid ...
  *   addf stmblcan.write servo-thread     (last: commands and SYNC)
  *
- * Parameters: spi (one spidev per bus), nodes (stmbl drives per bus, ':'
- * between buses, up to 2 a bus), desc (a description file per bus, ','
+ * Parameters: spi (one spidev per bus), zcan (one Zynq controller per
+ * bus: can0, can1, or sim; buses are numbered spi first, then zcan),
+ * nodes (stmbl drives per bus, ':' between buses, up to 2 a bus on an
+ * MCP2515, 8 on a Zynq controller), desc (a description file per bus, ','
  * between buses, empty for none: devices without our firmware, and
  * stmbl drives pinned down), discover (1: ask each node in nodes for its
  * description at load; a file entry for the same node must match),
  * spi_hz (10 MHz, the MCP2515's maximum), bitrate (1000000), osc
  * (16000000), vel_scale (100, for drives not discovered), timeout (10
- * periods). A bus whose period does not fit the MCP2515 (3 frames out
- * with SYNC, 2 in) is refused at load.
+ * periods), period_us (1000: the servo period, for the bus-time check),
+ * zcan_clk (0: the CAN reference clock from the SLCR; else in Hz),
+ * ps_clk (33333333: the Zynq's PS_CLK, for the SLCR's PLL). A bus whose
+ * period does not fit the controller (MCP2515: 3 frames out with SYNC, 2
+ * in) or the bus time (worst-case stuffing) is refused at load.
  *
  * A described device's fields become pins stmblcan.B.<device>.<field>
  * (out for its rx frames, in for its tx frames), plus .present.
@@ -33,6 +44,15 @@
  * The SPI devices: the Pi's overlay binds the MCP2515s to the kernel's
  * mcp251x driver (SocketCAN, for candump); spi_takeover.sh hands them to
  * spidev before LinuxCNC starts and back afterwards.
+ *
+ * zcan: before the registers are touched, the controller's clocks are
+ * checked in the SLCR (APER_CLK_CTRL, CAN_CLK_CTRL) and switched on when
+ * the kernel left them off (the bus hangs on an access to an unclocked
+ * controller); the reference clock is worked out from CAN_CLK_CTRL and
+ * its PLL. A controller still bound to xilinx_can is refused.
+ *
+ * zcan=sim (one bus): the simulated drive on a simulated Zynq controller
+ * (loadrt stmbl_sim can=2 first), as spi=sim below.
  *
  * spi=sim (one bus): no Pi, the simulated drive's simulated MCP2515
  * instead (host/lcnc: loadrt stmbl_sim can=1 first). The same code from
@@ -52,11 +72,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include "stmblcan_bus.h"
 
 MODULE_AUTHOR("stmbl");
-MODULE_DESCRIPTION("stmbl drives over CAN, MCP2515s on SPI from the servo thread");
+MODULE_DESCRIPTION("stmbl drives over CAN from the servo thread: MCP2515s on SPI, Zynq PS CAN");
 MODULE_LICENSE("GPL");
 
 static char *spi = "";
@@ -77,6 +98,14 @@ static char *desc = "";
 RTAPI_MP_STRING(desc, "description files, one per bus, comma separated (empty: none)");
 static int discover = 0;
 RTAPI_MP_INT(discover, "1: ask the drives in nodes for their description at load");
+static char *zcan = "";
+RTAPI_MP_STRING(zcan, "Zynq PS CAN controllers, one per bus: can0, can1 (or sim)");
+static int zcan_clk = 0;
+RTAPI_MP_INT(zcan_clk, "Zynq CAN reference clock [Hz], 0: from the SLCR");
+static int ps_clk = 33333333;
+RTAPI_MP_INT(ps_clk, "Zynq PS_CLK [Hz] (the SLCR's PLLs multiply it)");
+static int period_us = 1000;
+RTAPI_MP_INT(period_us, "servo period [us], for the bus-time check (0: no check)");
 
 #define MAXBUS 4
 
@@ -110,6 +139,85 @@ static stmblcan_bus_t *bus;
 static bus_pins_t *pins;
 static spidev_t dev[MAXBUS];
 static int bus_ok[MAXBUS];
+static void *zmap[MAXBUS];  // a Zynq controller's mapped registers (4 KiB)
+
+// ---- Zynq PS CAN: registers through /dev/mem ----
+#define ZYNQ_CAN0 0xE0008000u
+#define ZYNQ_CAN1 0xE0009000u
+#define ZYNQ_SLCR 0xF8000000u
+#define SLCR_LOCKSTA 0x00C
+#define SLCR_ARM_PLL 0x100
+#define SLCR_DDR_PLL 0x104
+#define SLCR_IO_PLL 0x108
+#define SLCR_APER_CLK 0x12C   // CAN0_CPU_1XCLKACT bit 16, CAN1 bit 17
+#define SLCR_CAN_CLK 0x15C    // CLKACT0/1 bits 0/1, SRCSEL 5:4, DIVISOR0 13:8, DIVISOR1 25:20
+#define SLCR_CAN_MIOCLK 0x160 // CAN0_REF_SEL bit 6, CAN1_REF_SEL bit 22 (1: from an MIO pin)
+#define SLCR_CAN_RST 0x220    // CAN0_CPU1X_RST bit 0, CAN1 bit 1
+
+static uint32_t mem_rd(void *ctx, uint32_t off) {
+  return *(volatile uint32_t *)((char *)ctx + off);
+}
+static void mem_wr(void *ctx, uint32_t off, uint32_t v) {
+  *(volatile uint32_t *)((char *)ctx + off) = v;  // 32-bit stores only (narrower ones hang the SLCR)
+}
+
+static void *map_phys(uint32_t addr) {
+  int fd = open("/dev/mem", O_RDWR | O_SYNC);
+  if(fd < 0) {
+    return 0;
+  }
+  void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)addr);
+  close(fd);
+  return p == MAP_FAILED ? 0 : p;
+}
+
+// controller ch's clocks on (if the kernel left them off) and its
+// reference clock in Hz; 0 ok, else the reason in err
+static int zynq_clock(int ch, uint32_t *hz, char *err, int errlen) {
+  void *slcr = map_phys(ZYNQ_SLCR);
+  if(!slcr) {
+    snprintf(err, (size_t)errlen, "/dev/mem: %s (root? rtapi_app is setuid root)", strerror(errno));
+    return -1;
+  }
+  int r        = 0;
+  uint32_t rst = mem_rd(slcr, SLCR_CAN_RST), mio = mem_rd(slcr, SLCR_CAN_MIOCLK);
+  uint32_t aper = mem_rd(slcr, SLCR_APER_CLK), clk = mem_rd(slcr, SLCR_CAN_CLK);
+  if(rst & (1u << ch)) {
+    snprintf(err, (size_t)errlen, "held in reset (SLCR CAN_RST_CTRL %08x)", rst);
+    r = -1;
+  } else if(mio & (ch ? 1u << 22 : 1u << 6)) {
+    snprintf(err, (size_t)errlen, "reference clock from an MIO pin (CAN_MIOCLK_CTRL %08x): give zcan_clk", mio);
+    r = zcan_clk ? 0 : -1;
+  }
+  if(!r && (!(aper & (1u << (16 + ch))) || !(clk & (1u << ch)))) {
+    if(mem_rd(slcr, SLCR_LOCKSTA) & 1) {
+      snprintf(err, (size_t)errlen, "clock off and the SLCR locked (APER_CLK_CTRL %08x, CAN_CLK_CTRL %08x)", aper, clk);
+      r = -1;
+    } else {
+      mem_wr(slcr, SLCR_APER_CLK, aper | 1u << (16 + ch));
+      mem_wr(slcr, SLCR_CAN_CLK, clk | 1u << ch);
+      clk = mem_rd(slcr, SLCR_CAN_CLK);
+      rtapi_print_msg(RTAPI_MSG_INFO, "stmblcan: can%d: clocks switched on\n", ch);
+    }
+  }
+  if(!r && !zcan_clk) {
+    uint32_t src  = (clk >> 4) & 3;
+    uint32_t pll  = mem_rd(slcr, src == 2 ? SLCR_ARM_PLL : src == 3 ? SLCR_DDR_PLL : SLCR_IO_PLL);
+    uint32_t fdiv = (pll >> 12) & 0x7F, d0 = (clk >> 8) & 0x3F, d1 = (clk >> 20) & 0x3F;
+    uint64_t f    = (uint64_t)(uint32_t)ps_clk * ((pll & 0x10) ? 1 : fdiv);  // PLL_BYPASS_FORCE
+    if(!fdiv || !d0 || !d1) {
+      snprintf(err, (size_t)errlen, "no clock in the SLCR (PLL %08x, CAN_CLK_CTRL %08x)", pll, clk);
+      r = -1;
+    } else {
+      // PS_CLK is 33.333... MHz: round to 1 kHz (999999990 / 125 -> 8 MHz)
+      *hz = (uint32_t)((f / d0 / d1 + 500) / 1000 * 1000);
+    }
+  } else if(!r) {
+    *hz = (uint32_t)zcan_clk;
+  }
+  munmap(slcr, 4096);
+  return r;
+}
 
 // mcp_xfer_fn on spidev: one ioctl, chip select released between segments
 static int spidev_xfer(void *ctx, mcp_seg_t *segs, int n) {
@@ -207,11 +315,11 @@ static void read_all(void *arg, long period) {
       }
       *p->dev[i].present = v->present;
     }
-    *p->tx_late     = s->mcp.tx_late;
-    *p->rx_overflow = s->mcp.rx_overflow;
+    *p->tx_late     = stmblcan_bus_tx_late(s);
+    *p->rx_overflow = stmblcan_bus_rx_overflow(s);
     *p->foreign     = s->foreign;
-    *p->tec         = s->mcp.tec;
-    *p->rec         = s->mcp.rec;
+    *p->tec         = stmblcan_bus_tec(s);
+    *p->rec         = stmblcan_bus_rec(s);
   }
 }
 
@@ -371,9 +479,20 @@ int rtapi_app_main(void) {
     return -ENOMEM;
   }
   float vs = (float)atof(vel_scale ? vel_scale : "100");
+  // the buses: spi= first, then zcan=
   static char devs[1024], nds[256];
-  snprintf(devs, sizeof(devs), "%s", spi ? spi : "");
+  snprintf(devs, sizeof(devs), "%s%s%s", spi ? spi : "", spi && *spi && zcan && *zcan ? "," : "", zcan ? zcan : "");
+  int nspi = 0;
+  if(spi && *spi) {
+    nspi = 1;
+    for(const char *c = spi; *c; c++) {
+      nspi += *c == ',';
+    }
+  }
   snprintf(nds, sizeof(nds), "%s", nodes ? nodes : "");
+  for(int b = 0; b < MAXBUS; b++) {
+    dev[b].fd = -1;
+  }
   char *save_d, *save_n;
   char *d   = strtok_r(devs, ",", &save_d);
   char *grp = strtok_r(nds, ":", &save_n);
@@ -383,7 +502,55 @@ int rtapi_app_main(void) {
     spidev_t *sd      = &dev[b];
     sd->hz            = (uint32_t)spi_hz;
     sd->fd            = -1;
-    if(!strcmp(d, "sim")) {
+    int zynq          = b >= nspi;
+    const char *chipname = zynq ? "Zynq CAN controller" : "MCP2515";
+    s->bitrate        = (uint32_t)bitrate;
+    s->period_us      = period_us > 0 ? (uint32_t)period_us : 0;
+    if(zynq) {
+      s->chip = STMBLCAN_XCAN;
+      if(!strcmp(d, "sim")) {
+        s->xcan.rd = (xcan_rd_fn)sim_symbol("stmbl_sim_xcan_rd");
+        s->xcan.wr = (xcan_wr_fn)sim_symbol("stmbl_sim_xcan_wr");
+        sim_wait   = (void (*)(void *, int))sim_symbol("stmbl_sim_can_wait");
+        if(!s->xcan.rd || !s->xcan.wr || !sim_wait || b > 0) {
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: zcan=sim: %s\n",
+                          b > 0 ? "one bus only" : "no stmbl_sim (loadrt stmbl_sim can=2 first)");
+          hal_exit(comp_id);
+          return -ENODEV;
+        }
+        s->xcan.ctx    = 0;
+        s->xcan.clk_hz = zcan_clk ? (uint32_t)zcan_clk : 8000000;  // the SLCR's reset value
+      } else {
+        int ch = !strcmp(d, "can0") ? 0 : !strcmp(d, "can1") ? 1 : -1;
+        if(ch < 0) {
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: zcan=%s: can0, can1 or sim\n", d);
+          hal_exit(comp_id);
+          return -EINVAL;
+        }
+        char path[96], why[128];
+        snprintf(path, sizeof(path), "/sys/bus/platform/drivers/xilinx_can/%08x.can", ch ? ZYNQ_CAN1 : ZYNQ_CAN0);
+        if(access(path, F_OK) == 0) {
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: still the kernel's (xilinx_can): zcan_takeover.sh take %s\n", d, d);
+          hal_exit(comp_id);
+          return -EBUSY;
+        }
+        if(zynq_clock(ch, &s->xcan.clk_hz, why, sizeof(why))) {
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: %s\n", d, why);
+          hal_exit(comp_id);
+          return -ENODEV;
+        }
+        zmap[b] = map_phys(ch ? ZYNQ_CAN1 : ZYNQ_CAN0);
+        if(!zmap[b]) {
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: /dev/mem: %s\n", d, strerror(errno));
+          hal_exit(comp_id);
+          return -ENODEV;
+        }
+        s->xcan.rd  = mem_rd;
+        s->xcan.wr  = mem_wr;
+        s->xcan.ctx = zmap[b];
+        rtapi_print_msg(RTAPI_MSG_INFO, "stmblcan: %s: reference clock %u Hz\n", d, s->xcan.clk_hz);
+      }
+    } else if(!strcmp(d, "sim")) {
       mcp_xfer_fn x = (mcp_xfer_fn)sim_symbol("stmbl_sim_can_xfer");
       sim_wait      = (void (*)(void *, int))sim_symbol("stmbl_sim_can_wait");
       if(!x || !sim_wait || b > 0) {
@@ -411,7 +578,14 @@ int rtapi_app_main(void) {
     }
     s->timeout  = (uint32_t)timeout;
     char *save_g;
-    for(char *t = strtok_r(grp, ",", &save_g); t && s->nnodes < STMBLCAN_NODES; t = strtok_r(NULL, ",", &save_g)) {
+    int ngiven = 0;
+    for(char *t = strtok_r(grp, ",", &save_g); t; t = strtok_r(NULL, ",", &save_g)) {
+      if(++ngiven > stmblcan_bus_max_nodes(s)) {
+        rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: bus %d: more than %d drives on a %s\n", b, stmblcan_bus_max_nodes(s),
+                        chipname);
+        hal_exit(comp_id);
+        return -EINVAL;
+      }
       int id = atoi(t);
       if(id < 1 || id > CANP_NODE_MAX) {
         rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: node %s: 1..127\n", t);
@@ -427,7 +601,7 @@ int rtapi_app_main(void) {
         int dr = stmblcan_bus_discover(s, (uint32_t)osc, (uint32_t)bitrate, s->node[i].node, text, sizeof(text),
                                        wait_us, 0);
         if(dr == -1) {
-          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: no MCP2515\n", d);
+          rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: no %s\n", d, chipname);
           hal_exit(comp_id);
           return -ENODEV;
         }
@@ -474,7 +648,11 @@ int rtapi_app_main(void) {
     }
     int r = stmblcan_bus_init(s, (uint32_t)osc, (uint32_t)bitrate);
     if(r < 0) {
-      rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: MCP2515 init failed (%d): wiring, chip select, SPI clock?\n", d, r);
+      rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: %s: %s init failed (%d): %s\n", d, chipname, r,
+                      zynq ? (r == -1   ? "no bit timing for this reference clock (zcan_clk?)"
+                              : r == -4 ? "not in normal mode: transceiver, bus held dominant?"
+                                        : "no controller answering")
+                           : "wiring, chip select, SPI clock?");
       hal_exit(comp_id);
       return -ENODEV;
     }
@@ -501,7 +679,7 @@ int rtapi_app_main(void) {
     nbus++;
   }
   if(nbus < 1) {
-    rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: spi=<spidev>[,...] nodes=<id>[,<id>][:...] needed\n");
+    rtapi_print_msg(RTAPI_MSG_ERR, "stmblcan: spi=<spidev>[,...] or zcan=can0[,can1] and nodes=<id>[,<id>][:...] needed\n");
     hal_exit(comp_id);
     return -EINVAL;
   }
@@ -518,6 +696,11 @@ void rtapi_app_exit(void) {
   for(int b = 0; b < nbus; b++) {
     if(dev[b].fd >= 0) {
       close(dev[b].fd);
+    }
+    if(zmap[b]) {
+      xcan_t *x = &bus[b].xcan;
+      x->wr(x->ctx, XCAN_SRR, XCAN_SRR_SRST);  // off the bus: drives see no SYNC and time out
+      munmap(zmap[b], 4096);
     }
   }
   hal_exit(comp_id);

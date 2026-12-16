@@ -41,7 +41,11 @@ void stmbl_sim_update(stmbl_sim_pd_t *pd, long period_ns);
 // a simulated bus with a simulated MCP2515, the bus running with the drive
 // in stmbl_sim_update. LinuxCNC's end is the real stmblcan component
 // (spi=sim): it finds these two in this module and talks SPI to the chip.
-void stmbl_sim_can(void);
+// can=2 (zynq 1): a simulated Zynq PS CAN controller instead (stmblcan
+// zcan=sim), its registers through stmbl_sim_xcan_rd / _wr.
+void stmbl_sim_can(int zynq);
+uint32_t stmbl_sim_xcan_rd(void *ctx, uint32_t off);  // an xcan_rd_fn
+void stmbl_sim_xcan_wr(void *ctx, uint32_t off, uint32_t val);
 // an mcp_xfer_fn (linuxcnc/stmblcan/mcp2515.h): segs are mcp_seg_t
 int stmbl_sim_can_xfer(void *ctx, void *segs, int n);
 // discovery at stmblcan's load: the drive and the bus run for us

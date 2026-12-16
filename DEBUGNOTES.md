@@ -16,6 +16,19 @@ Entry format:
 
 ---
 
+## 2026-12-16  stmbl_sim.so kept new API symbols local: stmblcan zcan=sim "no stmbl_sim"
+- Area:     host/lcnc/Makefile (stmbl_core.o, objcopy --keep-global-symbol)
+- Status:   Fixed
+- Symptom:  after adding stmbl_sim_xcan_rd / _wr to the kept-symbol list,
+  `loadrt stmblcan zcan=sim` still said "no stmbl_sim (loadrt stmbl_sim
+  can=2 first)"; in `make test-can-zynq` LinuxCNC's log stayed empty (the
+  module load failed before anything was printed there; halrun showed it).
+- Cause:    stmbl_core.o depended only on the objects, not on the Makefile
+  that holds the kept-symbol list: `make` reused the old stmbl_core.o with
+  the new symbols local.
+- Fix:      stmbl_core.o depends on the Makefile too. No automated test (a
+  build-dependency slip); `make test-can-zynq` fails while it happens.
+
 ## 2026-12-03  hm2's stbl `scale` parameter never reached the drive (two bugs, LinuxCNC and here)
 - Area:     LinuxCNC hm2 sserial.c (brdmaker/linuxcnc 2.9.10); src/comps/sserial.c (LBP remote write)
 - Status:   Fixed

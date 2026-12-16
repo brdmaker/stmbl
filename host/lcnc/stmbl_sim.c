@@ -21,6 +21,8 @@
  * the real stmblcan component, loaded after this one with spi=sim, which
  * finds stmbl_sim_can_xfer / stmbl_sim_can_wait here. The pins above then
  * stay unused (stmblcan.0.<node>.* are the drive's).
+ * can=2: the same with a simulated Zynq PS CAN controller (the EBAZ4205
+ * board's), for stmblcan zcan=sim (stmbl_sim_xcan_rd / _wr).
  *
  * stmbl-sim.0.sserial.port-0.run (in, default 1) is hm2's pin of that name
  * (<board>.sserial.port-0.run): 0 stops the packets both ways, as a pulled
@@ -47,11 +49,13 @@ static char *tty = "/tmp/stmbl-sim";
 RTAPI_MP_STRING(tty, "path of the drive console pty symlink, empty for none");
 
 static int can = 0;
-RTAPI_MP_INT(can, "1: the drive on a simulated CAN bus, for stmblcan spi=sim");
+RTAPI_MP_INT(can, "1: the drive on a simulated CAN bus, for stmblcan spi=sim; 2: zcan=sim");
 
 // for stmblcan spi=sim (in stmbl_core.o)
 EXPORT_SYMBOL(stmbl_sim_can_xfer);
 EXPORT_SYMBOL(stmbl_sim_can_wait);
+EXPORT_SYMBOL(stmbl_sim_xcan_rd);
+EXPORT_SYMBOL(stmbl_sim_xcan_wr);
 
 #define PREFIX "stmbl-sim.0"
 
@@ -153,7 +157,7 @@ int rtapi_app_main(void) {
   }
 
   if(can) {
-    stmbl_sim_can();
+    stmbl_sim_can(can == 2);
   }
   int r = stmbl_sim_open(conf, sim, tty);
   if(r) {

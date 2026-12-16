@@ -14,3 +14,7 @@ void can_host_stat(void);
 // only the bus, the chip and the drive: LinuxCNC's end talks SPI to the chip
 void can_host_attach(void);
 int can_host_xfer(mcp_seg_t *segs, int n);  // mcp_xfer_fn on the chip
+// the same with a Zynq PS CAN controller as LinuxCNC's end (xcan_sim.c)
+void can_host_attach_xcan(void);
+uint32_t can_host_xcan_rd(uint32_t off);  // its registers
+void can_host_xcan_wr(uint32_t off, uint32_t val);

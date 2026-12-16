@@ -25,7 +25,7 @@ typedef struct {
 // a bus participant that is not an MCP2515: a drive, a foreign device
 typedef struct sim_node {
   void (*rx)(struct sim_node *n, const can_frame_t *f);  // every frame on the bus
-  can_frame_t txq[16];
+  can_frame_t txq[64];  // 64: a Zynq controller's TX FIFO (xcan_sim.c)
   int ntx;
   void *ctx;
 } sim_node_t;

@@ -16,9 +16,23 @@
 static long carry_ns = 0;
 static int can_on    = 0;
 
-void stmbl_sim_can(void) {
-  can_host_attach();
+void stmbl_sim_can(int zynq) {
+  if(zynq) {
+    can_host_attach_xcan();
+  } else {
+    can_host_attach();
+  }
   can_on = 1;
+}
+
+uint32_t stmbl_sim_xcan_rd(void *ctx, uint32_t off) {
+  (void)ctx;
+  return can_host_xcan_rd(off);
+}
+
+void stmbl_sim_xcan_wr(void *ctx, uint32_t off, uint32_t val) {
+  (void)ctx;
+  can_host_xcan_wr(off, val);
 }
 
 int stmbl_sim_can_xfer(void *ctx, void *segs, int n) {

@@ -1,13 +1,15 @@
 /*
  * One CAN bus of stmblcan, LinuxCNC's side, without HAL: the servo
- * period's exchange on one MCP2515 (shared/canproto.h frames). The HAL
+ * period's exchange on one CAN controller (shared/canproto.h frames): an
+ * MCP2515 on SPI (the Pi) or a Zynq PS CAN controller (xcan.h). The HAL
  * component wraps this; the host tests run it against simulated chips.
  *
  * Per period:
  *   - stmblcan_bus_read, at the start of the servo thread: the feedback
  *     received since the last period, answering the last SYNC
  *   - stmblcan_bus_write, at its end: the commands and a SYNC with the
- *     next counter, commands first (TXB0, TXB1), SYNC last (TXB2). The
+ *     next counter, commands first, SYNC last (MCP2515: TXB0, TXB1,
+ *     TXB2; Zynq: in this order through the TX FIFO). The
  *     drives apply the newest command at SYNC and answer it with their
  *     feedback.
  * A node that has not answered for `timeout` periods is not present.
@@ -16,10 +18,11 @@
 #include <stdint.h>
 #include "canproto.h"
 #include "mcp2515.h"
+#include "xcan.h"
 #include "sscon.h"
 #include "candesc.h"
 
-#define STMBLCAN_NODES 2  // per bus: the MCP2515's 2 receive buffers
+#define STMBLCAN_NODES 8  // per bus at most (the MCP2515: 2, its receive buffers)
 #define STMBLCAN_DEVS 2   // generic (described) devices per bus
 
 typedef struct {
@@ -49,8 +52,13 @@ typedef struct {
   uint32_t age, rx_frames, missed;
 } stmblcan_dev_t;
 
+enum { STMBLCAN_MCP2515 = 0, STMBLCAN_XCAN = 1 };
+
 typedef struct {
+  int chip;        // STMBLCAN_MCP2515 (mcp) or STMBLCAN_XCAN (xcan)
   mcp2515_t mcp;
+  xcan_t xcan;
+  uint32_t bitrate, period_us;  // for the bus-time check (0: not checked)
   stmblcan_node_t node[STMBLCAN_NODES];
   int nnodes;
   stmblcan_dev_t dev[STMBLCAN_DEVS];
@@ -60,14 +68,24 @@ typedef struct {
   uint32_t foreign;  // frames received that belong to no node
 } stmblcan_bus_t;
 
+// drives a bus can take: the MCP2515 2 (its receive buffers), the Zynq 8
+int stmblcan_bus_max_nodes(const stmblcan_bus_t *b);
+// the controller's counters, whichever it is
+uint32_t stmblcan_bus_tx_late(const stmblcan_bus_t *b);
+uint32_t stmblcan_bus_rx_overflow(const stmblcan_bus_t *b);
+uint8_t stmblcan_bus_tec(const stmblcan_bus_t *b);
+uint8_t stmblcan_bus_rec(const stmblcan_bus_t *b);
 // add a described device (a file, or what discovery found): a stmbl
 // profile becomes a node, anything else a generic device. 0 ok, < 0 full
 int stmblcan_bus_add(stmblcan_bus_t *b, const candesc_t *d);
-// does a period fit the MCP2515? at most 3 frames out (SYNC included) and
-// 2 in, in the worst period; generic tx frames with every > 1 are
-// staggered. 0 ok, else -1 with the reason in err
+// does a period fit the controller? MCP2515: at most 3 frames out (SYNC
+// included) and 2 in, in the worst period; Zynq: its 64-frame FIFOs. With
+// bitrate and period_us set, also the bus time: every frame of the worst
+// period (worst-case stuffing) within the period. Generic tx frames with
+// every > 1 are staggered. 0 ok, else -1 with the reason in err
 int stmblcan_bus_check(stmblcan_bus_t *b, char *err, int errlen);
-// 0 ok, < 0 the chip did not initialise (mcp2515_init)
+// MCP2515: osc_hz its crystal; Zynq: unused (xcan.clk_hz).
+// 0 ok, < 0 the chip did not initialise (mcp2515_init, xcan_init)
 int stmblcan_bus_init(stmblcan_bus_t *b, uint32_t osc_hz, uint32_t bitrate);
 // discovery, before stmblcan_bus_init: ask node for its description. The
 // chip is set up for it and left so (stmblcan_bus_init sets it up again).

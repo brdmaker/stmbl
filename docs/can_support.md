@@ -264,6 +264,82 @@ period: workable, to be measured.
 - **Kernel driver:** the `mcp251x` overlay must be off for controllers the
   realtime component owns.
 
+### Zynq: the PS CAN controllers (EBAZ4205, LinuxCNC on its ARM)
+
+**The setup:** LinuxCNC runs on the EBAZ4205's Zynq-7010 (`hm2_soc_ol`,
+brdmot's `hostmot2/ebaz4205/`). The Zynq has two CAN controllers of its
+own (PS CAN0 / CAN1, classic CAN up to 1 Mbit/s). The board routes them
+through EMIO to the carrier's DATA3 pins 17–20, and the kernel has them as
+SocketCAN `can0` / `can1` (`xilinx_can`).
+
+**The same choice as on the Pi, the same answer:** SocketCAN is for setup
+tools; the servo loop owns the controller. `stmblcan zcan=can0[,can1]`
+maps the controller's registers through `/dev/mem` and polls it once per
+servo period from the realtime thread, with the same bus code, protocol
+and pins as `spi=`. No SPI: the registers are on the ARM's own bus.
+
+**Handing it over** (`linuxcnc/stmblcan/zcan_takeover.sh`):
+- **take:** the interface down, then the controller unbound from
+  `xilinx_can`. Nothing in the kernel touches its registers or its
+  interrupt any more. The device tree stays as it is.
+- **give:** bound again; `can0` / `can1` come back for `candump`.
+- stmblcan refuses a controller that is still bound.
+
+**Clocks:** an access to a controller whose clock is off hangs the
+board's bus. So before its first register access, stmblcan reads the SLCR:
+- the controller must be out of reset (`CAN_RST_CTRL`) and clocked from
+  inside (`CAN_MIOCLK_CTRL`; an MIO clock needs `zcan_clk`);
+- if `APER_CLK_CTRL` or `CAN_CLK_CTRL` has its clock off (the kernel
+  gates clocks nobody holds), stmblcan switches it on, with 32-bit
+  read-modify-writes, and refuses if the SLCR is locked;
+- the reference clock is `CAN_CLK_CTRL`'s PLL (`ps_clk` × FDIV) over its
+  two dividers, rounded to 1 kHz. The SLCR's reset value gives 8 MHz (IO
+  PLL 1000 MHz / 25 / 5): 1 Mbit/s with 8 time quanta.
+
+**The cycle per bus:**
+
+| when | registers |
+|---|---|
+| `stmblcan.read` | ISR; per frame in the RX FIFO: ID, DLC, DW1, DW2, then ICR (RXNEMP) and ISR again |
+| `stmblcan.write` | ISR (TXFEMP: last period's frames all out?); per frame: ID, DLC, DW1, DW2 into the TX FIFO; ICR (TXFEMP) |
+
+With 3 drives: 17 reads and 20 writes a period (`host/tests/test_xcan.c`).
+
+**What the controller changes:**
+- **FIFOs, not buffers:** 64 frames each way, so the MCP2515's limits (2
+  in, 3 out) go. The limit is now **bus time**: stmblcan refuses a bus
+  whose worst period (worst-case stuffing) does not fit `period_us`. At
+  1 Mbit/s and 1 ms that is 3 drives (875 µs); 4 drives need 1145 µs.
+  At most 8 drives a bus, for slower periods.
+- **No transmit abort:** frames still in the TX FIFO a period later (no
+  ACK, an overloaded bus) can't be taken back. stmblcan then counts them
+  late and resets the controller, so a stale command never goes out
+  later.
+- **4 acceptance filters:** one per expected identifier. With more than 4
+  (5 or more drives, or described devices), no filter: the RX FIFO takes
+  everything, stmblcan reads all of it and counts the foreign frames.
+
+**Tested** (no board yet):
+- `host/tests/test_xcan.c` (`make -C host check`): the driver and the bus
+  against a simulated Zynq controller (`host/xcan_sim.c`). Bit timing,
+  3 drives at 1 kHz, the budget, the filters against a foreign
+  higher-priority device, more drives than filters, an empty bus (late
+  frames, resets, recovery), an RX FIFO overflow, discovery, no
+  controller.
+- `hwtest/burnin-sim`'s `make test-can-zynq`: LinuxCNC with `stmblcan
+  zcan=sim` on the simulated drive (`stmbl_sim can=2`). Discovery, 500
+  mm/s rapids, index homing and the console over CAN, as `test-can`.
+
+**To check on the board** ✱ (the simulated controller follows the TRM and
+the kernel driver; these are its guesses):
+- TXFEMP is set only once the last frame is acknowledged, not when it
+  leaves the FIFO for the shifter;
+- reading DW2 takes a frame out of the RX FIFO (the kernel reads all four
+  words, then clears RXNEMP: stmblcan does the same);
+- the SLCR bit positions above (UG585 appendix B.28), read with `devmem`
+  before the first run;
+- the register access time: about 40 accesses a period per bus.
+
 ## 4. Protocol
 
 ### Option A: CANopen, CiA 402 drive profile

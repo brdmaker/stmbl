@@ -106,7 +106,7 @@ int sim_xfer(void *ctx, mcp_seg_t *segs, int n) {
 }
 
 void sim_node_send(sim_node_t *n, const can_frame_t *f) {
-  if(n->ntx < 16) {
+  if(n->ntx < (int)(sizeof(n->txq) / sizeof(n->txq[0]))) {
     n->txq[n->ntx++] = *f;
   }
 }

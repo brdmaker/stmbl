@@ -28,10 +28,10 @@ TEMPLATES = $(wildcard $(ROOT)/conf/template/*.txt) sim_board.txt
 CORE_SRCS = $(ROOT)/shared/hal.c $(ROOT)/shared/commands.c $(ROOT)/shared/angle.c \
             $(ROOT)/shared/config.c $(ROOT)/shared/ringbuf.c $(ROOT)/shared/sscon.c \
             $(ROOT)/shared/fwstage.c $(ROOT)/shared/bip_loop.c \
-            $(ROOT)/linuxcnc/stmblcan/mcp2515.c $(ROOT)/linuxcnc/stmblcan/stmblcan_bus.c \
+            $(ROOT)/linuxcnc/stmblcan/mcp2515.c $(ROOT)/linuxcnc/stmblcan/xcan.c $(ROOT)/linuxcnc/stmblcan/stmblcan_bus.c \
             $(ROOT)/linuxcnc/stmblcan/candesc.c $(ROOT)/shared/vibdsp.c $(ROOT)/shared/vibaddr.c
 # Everything but main.c also goes into the stmbl_sim LinuxCNC module (lcnc/).
-DRIVE_SRCS = drive.c cdc_host.c pty.c fwup_host.c can_host.c mcp2515_sim.c
+DRIVE_SRCS = drive.c cdc_host.c pty.c fwup_host.c can_host.c mcp2515_sim.c xcan_sim.c
 HOST_SRCS = main.c $(DRIVE_SRCS) vnode_host.c
 ALL_SRCS  = $(HOST_SRCS) $(CORE_SRCS) $(COMP_SRCS) $(GEN)/hal_tbl.c $(GEN)/conf_templates.c
 
@@ -105,8 +105,12 @@ test_bip: tests/test_bip.c ../shared/bip_loop.c ../shared/bip_loop.h
 
 # linuxcnc/stmblcan: MCP2515 driver and bus logic against simulated chips
 STMBLCAN = ../linuxcnc/stmblcan
-test_stmblcan: tests/test_stmblcan.c mcp2515_sim.c mcp2515_sim.h $(STMBLCAN)/mcp2515.c $(STMBLCAN)/mcp2515.h $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/stmblcan_bus.h $(STMBLCAN)/candesc.c $(STMBLCAN)/candesc.h ../shared/canproto.h ../shared/sscon.c
-	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -I$(STMBLCAN) -I. -o $@ tests/test_stmblcan.c mcp2515_sim.c $(STMBLCAN)/mcp2515.c $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/candesc.c ../shared/sscon.c -lm
+test_stmblcan: tests/test_stmblcan.c mcp2515_sim.c mcp2515_sim.h $(STMBLCAN)/mcp2515.c $(STMBLCAN)/mcp2515.h $(STMBLCAN)/xcan.c $(STMBLCAN)/xcan.h $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/stmblcan_bus.h $(STMBLCAN)/candesc.c $(STMBLCAN)/candesc.h ../shared/canproto.h ../shared/sscon.c
+	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -I$(STMBLCAN) -I. -o $@ tests/test_stmblcan.c mcp2515_sim.c $(STMBLCAN)/mcp2515.c $(STMBLCAN)/xcan.c $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/candesc.c ../shared/sscon.c -lm
+
+# linuxcnc/stmblcan on the Zynq's PS CAN controllers, against a simulated one
+test_xcan: tests/test_xcan.c xcan_sim.c xcan_sim.h mcp2515_sim.c mcp2515_sim.h $(STMBLCAN)/mcp2515.c $(STMBLCAN)/xcan.c $(STMBLCAN)/xcan.h $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/stmblcan_bus.h $(STMBLCAN)/candesc.c ../shared/canproto.h ../shared/sscon.c
+	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -I../shared -I$(STMBLCAN) -I. -o $@ tests/test_xcan.c xcan_sim.c mcp2515_sim.c $(STMBLCAN)/mcp2515.c $(STMBLCAN)/xcan.c $(STMBLCAN)/stmblcan_bus.c $(STMBLCAN)/candesc.c ../shared/sscon.c -lm
 
 # shared/vibproto.h: the vibration sensors' measurement bus (docs/vibsensor.md)
 test_vibproto: tests/test_vibproto.c ../shared/vibproto.h
@@ -197,7 +201,7 @@ test_lbp_mem: tests/test_lbp_mem.c ../shared/lbp_mem.h
 
 # Self-checking suite (tests/*.test, see tests/run_tests.py); fails on any
 # unmet expectation.
-check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_hal_reset test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs test_lbp_mem
+check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader test_bip test_stmblcan test_xcan test_vibproto test_wdog test_errlog test_adc_sum test_fanuc1p test_fanuc_tw test_iabs test_conf_append test_ringbuf test_hal_stop test_hal_reset test_f3_safety test_encf_frame test_encf_req test_yaskawa_frame test_boot_logic test_hv_link test_f3_io test_cdc_in test_yaskawa_abs test_lbp_mem
 	@./test_lbp_mem
 	@./test_iabs
 	@./test_cdc_in
@@ -222,6 +226,7 @@ check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader
 	@./test_bootloader
 	@./test_bip
 	@./test_stmblcan
+	@./test_xcan
 	@./test_vibproto
 	@./test_wdog
 	@./test_errlog

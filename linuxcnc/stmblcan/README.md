@@ -1,7 +1,11 @@
-# stmblcan: stmbl drives over CAN from LinuxCNC on a Raspberry Pi
+# stmblcan: stmbl drives over CAN from LinuxCNC
 
-MCP2515 CAN controllers on the Pi's SPI, driven directly from the servo
-thread: polled once per period, no interrupts, no SocketCAN in the loop.
+CAN controllers driven directly from the servo thread: polled once per
+period, no interrupts, no SocketCAN in the loop. Two kinds:
+- **MCP2515s on a Raspberry Pi's SPI** (`spi=`);
+- **the Zynq-7000's own PS CAN controllers**, with LinuxCNC on the
+  EBAZ4205's ARM (`zcan=`, below).
+
 Design and timing: [docs/can_support.md](../../docs/can_support.md).
 
 **Status:**
@@ -11,8 +15,13 @@ Design and timing: [docs/can_support.md](../../docs/can_support.md).
   simulated drive and a simulated MCP2515 (`spi=sim`, below): discovery,
   rapids at 500 mm/s, index homing, the console
   (`make -C ../../hwtest/burnin-sim test-can`).
-- **Not yet run:** on a Pi with real MCP2515s, nor with drive firmware
-  speaking the protocol (`shared/canproto.h`) on real hardware.
+- **The Zynq controller:** the driver and bus logic against a simulated
+  Zynq controller (`test_xcan`), and the component in LinuxCNC's servo
+  thread on it (`zcan=sim`: `make -C ../../hwtest/burnin-sim
+  test-can-zynq`).
+- **Not yet run:** on a Pi with real MCP2515s, on the EBAZ4205's
+  controllers, nor with drive firmware speaking the protocol
+  (`shared/canproto.h`) on real hardware.
 
 ## Setup on the Pi (Pi 4, 3 × MCP2515, 16 MHz crystals)
 
@@ -34,6 +43,36 @@ sudo ./spi_takeover.sh give       # back to can0..2
   `config.txt` (e.g. `core_freq_min=500`). A changing core clock changes
   the SPI clock.
 - Check with an oscilloscope, and at 5 MHz if the wiring is long.
+
+## Setup on the EBAZ4205 (Zynq PS CAN0 / CAN1)
+
+The device tree has `&can0` / `&can1` okay, bound to the kernel's
+`xilinx_can` (SocketCAN `can0`, `can1`). Keep it. `zcan_takeover.sh`
+unbinds them for LinuxCNC and binds them back afterwards:
+
+```
+sudo ./zcan_takeover.sh take      # can0, can1 down and unbound
+linuxcnc my-machine.ini           # loadrt stmblcan zcan=can0,can1 nodes=1,2,3:4,5,6
+sudo ./zcan_takeover.sh give      # back to can0, can1
+```
+
+- **Registers:** through `/dev/mem` (rtapi_app runs as root): CAN0 at
+  0xE0008000, CAN1 at 0xE0009000.
+- **Clocks:** before the first register access stmblcan checks the
+  controller's clocks in the SLCR and switches them on if the kernel left
+  them off (an access to an unclocked controller hangs the board). It
+  works out the reference clock from the SLCR (`ps_clk` × the PLL's FDIV
+  over `CAN_CLK_CTRL`'s dividers); `zcan_clk=` overrides it.
+- **Bus time, not buffers:** the controller has 64-frame FIFOs, so up to
+  8 drives a bus; a bus whose worst period does not fit `period_us` is
+  refused. At 1 Mbit/s and a 1 ms period: 3 drives.
+- **Late frames:** the TX FIFO has no abort. Frames not all out a period
+  later are counted on `tx-late` and the controller is reset, so a stale
+  command never goes out later.
+- **Filters:** 4. With more expected identifiers, none: everything is
+  read and the strangers counted on `foreign`.
+- ✱ Not run on the board yet: [docs/can_support.md](../../docs/can_support.md)
+  lists what to check there first.
 
 ## HAL
 
@@ -57,7 +96,8 @@ net j0-index   joint.0.index-enable  <=> stmblcan.0.1.index-enable
 | parameter | default | meaning |
 |---|---|---|
 | `spi` | — | one spidev per bus, comma separated; `sim` for the simulated drive (below) |
-| `nodes` | — | node IDs per bus: up to 2 a bus (the MCP2515's receive buffers), `:` between buses |
+| `zcan` | — | one Zynq PS CAN controller per bus: `can0`, `can1`; `sim` for the simulated drive on a simulated Zynq controller. Buses are numbered `spi` first, then `zcan` |
+| `nodes` | — | node IDs per bus, `:` between buses: up to 2 a bus on an MCP2515 (its receive buffers), 8 on a Zynq controller |
 | `spi_hz` | 10000000 | SPI clock |
 | `bitrate` | 1000000 | CAN bit rate (1 Mbit/s needs 16 MHz crystals) |
 | `osc` | 16000000 | the MCP2515 crystal |
@@ -65,6 +105,9 @@ net j0-index   joint.0.index-enable  <=> stmblcan.0.1.index-enable
 | `timeout` | 10 | periods without feedback before a node is not present (and faults) |
 | `desc` | — | a description file per bus, `,` between buses (empty for none) |
 | `discover` | 0 | 1: ask each drive in `nodes` for its description at load |
+| `period_us` | 1000 | the servo period, for the bus-time check at load (0: no check) |
+| `zcan_clk` | 0 | the Zynq CAN reference clock in Hz; 0: worked out from the SLCR |
+| `ps_clk` | 33333333 | the Zynq's PS_CLK, for the SLCR's PLL (the EBAZ4205's X8) |
 
 **Pins:**
 - **Per node** (`stmblcan.B.N.*`, bus B, node ID N):
@@ -82,7 +125,12 @@ net j0-index   joint.0.index-enable  <=> stmblcan.0.1.index-enable
 `con_cmd` / `con_fb` on smart-serial. Link them to `sserialterm` for a pty
 per drive; `servoterm-cli` then works as over USB.
 
-## Without a Pi: `spi=sim`
+## Without a Pi: `spi=sim` (and without the board: `zcan=sim`)
+
+`loadrt stmbl_sim ... can=2` with `loadrt stmblcan zcan=sim nodes=1` is
+the same with a simulated Zynq PS CAN controller (`host/xcan_sim.c`, its
+registers through `stmbl_sim_xcan_rd` / `_wr`): `make test-can-zynq` in
+`hwtest/burnin-sim`.
 
 `loadrt stmbl_sim ... can=1` (host/lcnc) puts the simulated drive on a
 simulated CAN bus with a simulated MCP2515. `loadrt stmblcan spi=sim
@@ -122,10 +170,11 @@ from the device or from a file:
 - **Errors:** a description error is reported with file, line and reason,
   e.g. `bus0.desc:5: type: bit, uN, sN, f32: q7`.
 
-**The budget check:** a bus whose period does not fit the MCP2515 is
-refused at load. That means at most 3 frames out (commands, the devices'
-tx frames, SYNC) and 2 in, in the worst period. Frames with `every N`
-are staggered over periods.
+**The budget check:** a bus whose period does not fit is refused at load.
+On an MCP2515 that means at most 3 frames out (commands, the devices' tx
+frames, SYNC) and 2 in, in the worst period; on either controller, every
+frame of the worst period (worst-case stuffing) within `period_us` of bus
+time. Frames with `every N` are staggered over periods.
 
 For example, 1 drive plus the I/O module fits, while 2 drives plus it
 need 4 frames out and 3 in, and are refused.

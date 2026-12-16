@@ -8,11 +8,14 @@
 #include "can_host.h"
 #include "can_hw.h"
 #include "mcp2515_sim.h"
+#include "xcan_sim.h"
 #include <stdio.h>
 #include <string.h>
 
 static sim_bus_t bus;
 static sim_chip_t chip;
+static xcan_sim_t zchip;  // a Zynq PS CAN controller instead (can_host_attach_xcan)
+static int zynq;
 static stmblcan_bus_t pi;  // LinuxCNC's end
 static int ready;    // LinuxCNC's end is here (lcnccan)
 static int running;  // the bus runs
@@ -91,6 +94,28 @@ void can_host_attach(void) {
   running               = 1;
 }
 
+// the same with a Zynq PS CAN controller as LinuxCNC's end (stmbl_sim can=2)
+void can_host_attach_xcan(void) {
+  memset(&bus, 0, sizeof(bus));
+  drv_node.rx  = drv_on_frame;
+  drv_node.ntx = 0;
+  bus.node[bus.nnode++] = &drv_node;
+  xcan_sim_init(&zchip, &bus);
+  zynq    = 1;
+  ready   = 0;
+  running = 1;
+}
+
+uint32_t can_host_xcan_rd(uint32_t off) {
+  return running ? xcan_sim_rd(&zchip, off) : 0;
+}
+
+void can_host_xcan_wr(uint32_t off, uint32_t val) {
+  if(running) {
+    xcan_sim_wr(&zchip, off, val);
+  }
+}
+
 int can_host_xfer(mcp_seg_t *segs, int n) {
   return running ? sim_xfer(&chip, segs, n) : -1;
 }
@@ -135,6 +160,12 @@ void can_host_run(double us) {
 }
 
 void can_host_drive_attached(int on) {
+  if(zynq) {  // the controller is a node too: keep it
+    bus.node[0] = on ? &drv_node : &zchip.sn;
+    bus.node[1] = &zchip.sn;
+    bus.nnode   = on ? 2 : 1;
+    return;
+  }
   bus.nnode = on ? 1 : 0;
 }
 
