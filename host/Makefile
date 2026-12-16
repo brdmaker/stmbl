@@ -19,8 +19,8 @@ COMP_SRCS = $(addprefix $(ROOT)/shared/comps/,$(addsuffix .c,$(COMPS))) \
 COMP_HDRS = $(addprefix $(GEN)/,$(addsuffix _comp.h,$(COMPS) $(HW_COMPS) conf))
 # The vibration sensor (docs/vibsensor.md): its processing and a simulated
 # IIS3DWB on a machine. In stmbl_host only, not in the drive's LinuxCNC module.
-COMP_SRCS += $(ROOT)/shared/comps/vib.c $(ROOT)/shared/comps/vnode.c hw/vibsim.c
-COMP_HDRS += $(GEN)/vib_comp.h $(GEN)/vnode_comp.h $(GEN)/vibsim_comp.h
+COMP_SRCS += $(ROOT)/shared/comps/vib.c $(ROOT)/shared/comps/vnode.c hw/vibsim.c $(ROOT)/shared/comps/acap.c
+COMP_HDRS += $(GEN)/vib_comp.h $(GEN)/vnode_comp.h $(GEN)/vibsim_comp.h $(GEN)/acap_comp.h
 
 # Config templates for 'link', as in the firmware, plus the sim-only board.
 TEMPLATES = $(wildcard $(ROOT)/conf/template/*.txt) sim_board.txt
@@ -32,7 +32,7 @@ CORE_SRCS = $(ROOT)/shared/hal.c $(ROOT)/shared/commands.c $(ROOT)/shared/angle.
             $(ROOT)/linuxcnc/stmblcan/candesc.c $(ROOT)/shared/vibdsp.c $(ROOT)/shared/vibaddr.c
 # Everything but main.c also goes into the stmbl_sim LinuxCNC module (lcnc/).
 DRIVE_SRCS = drive.c cdc_host.c pty.c fwup_host.c can_host.c mcp2515_sim.c xcan_sim.c
-HOST_SRCS = main.c $(DRIVE_SRCS) vnode_host.c
+HOST_SRCS = main.c $(DRIVE_SRCS) vnode_host.c $(ROOT)/shared/vibbuf.c
 ALL_SRCS  = $(HOST_SRCS) $(CORE_SRCS) $(COMP_SRCS) $(GEN)/hal_tbl.c $(GEN)/conf_templates.c
 
 # Sources scanned by create_cmd.py for COMMAND() registrations.
@@ -252,6 +252,7 @@ check: stmbl_host test_robot test_ssq test_sscon test_cur_offset test_bootloader
 	@$(PYTHON) tests/test_arm_makedeps.py
 	@$(MAKE) -s -C ../servoterm-cli
 	@$(PYTHON) tests/test_servoterm_ident.py
+	@$(PYTHON) tests/test_acap_capture.py
 	@$(PYTHON) ../hwtest/soak/test_soak.py -q
 	@$(PYTHON) tests/test_servoterm_update.py
 	@./test_robot tests/robot/rtb_ref.txt tests/robot/genserkins_ref.txt arm/arm6/arm6_base.arm

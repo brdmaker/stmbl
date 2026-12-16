@@ -16,6 +16,20 @@ Entry format:
 
 ---
 
+## 2026-12-16  acapdump through the simulated drive's pty: the end of a long dump lost
+- Area:     host/cdc_host.c (cdc_tx, CDC_FIFO: stmbl_host --pty)
+- Status:   Fixed
+- Symptom:  `servoterm-cli --capture --capture-comp acap` from stmbl_host
+  --pty: "scopedump: 0 bad lines, 19344 of 24576 samples"; the 8192-sample
+  acapdump (83 kB) came through only in part. The scope's 12 kB dumps had
+  always fit.
+- Cause:    the simulated drive put its console output into a 64 kB FIFO
+  and dropped what did not fit at once. The firmware's _write
+  (src/syscalls.c) waits up to 20 ms for the host to read before it drops.
+- Fix:      cdc_tx waits as the firmware does (up to 20 ms, in 0.2 ms steps).
+  Test: host/tests/test_acap_capture.py (fails before: the download is
+  incomplete).
+
 ## 2026-12-16  stmbl_sim.so kept new API symbols local: stmblcan zcan=sim "no stmbl_sim"
 - Area:     host/lcnc/Makefile (stmbl_core.o, objcopy --keep-global-symbol)
 - Status:   Fixed

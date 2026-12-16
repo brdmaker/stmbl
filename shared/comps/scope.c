@@ -2,6 +2,7 @@
 #include "commands.h"
 #include "hal.h"
 #include "defines.h"
+#include "capdump.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -186,28 +187,9 @@ void scope_stat(char *ptr) {
 }
 COMMAND("scopestat", scope_stat, "capture scope state");
 
-static uint16_t crc16(const uint8_t *d, int n) {  // CRC-16/CCITT-FALSE
-  uint16_t c = 0xffff;
-  for(int i = 0; i < n; i++) {
-    c ^= (uint16_t)d[i] << 8;
-    for(int b = 0; b < 8; b++) {
-      c = c & 0x8000 ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1);
-    }
-  }
-  return c;
-}
-
-static void b64(const uint8_t *in, int n, char *out) {
-  static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  int o = 0;
-  for(int i = 0; i < n; i += 3) {
-    uint32_t v = (uint32_t)in[i] << 16 | (i + 1 < n ? (uint32_t)in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
-    out[o++]   = t[(v >> 18) & 63];
-    out[o++]   = t[(v >> 12) & 63];
-    out[o++]   = i + 1 < n ? t[(v >> 6) & 63] : '=';
-    out[o++]   = i + 2 < n ? t[v & 63] : '=';
-  }
-  out[o] = 0;
+static float scope_get(void *ctx_ptr, uint32_t i, uint32_t c) {
+  struct scope_ctx_t *ctx = (struct scope_ctx_t *)ctx_ptr;
+  return scope_buf[((ctx->wp + i) % ctx->depth) * ctx->nch + c];  // the oldest sample is at wp
 }
 
 void scope_dump(char *ptr) {
@@ -223,8 +205,7 @@ void scope_dump(char *ptr) {
     return;
   }
   uint32_t n = ctx->depth, nch = ctx->nch;
-  // the oldest sample is at wp (the ring is full: pre + post = depth)
-  uint32_t first = ctx->wp;
+  // the ring is full: pre + post = depth
   uint32_t pre   = ctx->depth - ctx->post;
   float mn[8], mx[8];
   for(uint32_t c = 0; c < nch; c++) {
@@ -249,27 +230,7 @@ void scope_dump(char *ptr) {
     }
     printf("scope ch%lu %s min=%.9g max=%.9g\n", (unsigned long)c, name, (double)mn[c], (double)mx[c]);
   }
-  // 16 bit per sample, time major, channels interleaved; 24 samples a line
-  uint8_t raw[48];
-  char line[72];
-  int k = 0, lines = 0;
-  for(uint32_t i = 0; i < n; i++) {
-    uint32_t idx = (first + i) % n;
-    for(uint32_t c = 0; c < nch; c++) {
-      float v     = scope_buf[idx * nch + c];
-      float span  = mx[c] - mn[c];
-      uint16_t q  = span > 0.0f ? (uint16_t)((v - mn[c]) / span * 65535.0f + 0.5f) : 0;
-      raw[k++]    = q & 0xff;
-      raw[k++]    = q >> 8;
-      if(k == sizeof(raw) || (i == n - 1 && c == nch - 1)) {
-        b64(raw, k, line);
-        printf("scope data %s %04x\n", line, crc16(raw, k));
-        k = 0;
-        lines++;
-      }
-    }
-  }
-  printf("scope end lines=%d\n", lines);
+  capdump_data(n, nch, scope_get, ctx, mn, mx);
   if(PIN(mode) >= 1) {  // normal and auto: again
     ctx->arm_cmd = 1;
   }

@@ -37,7 +37,7 @@ COMP_SRCS    = $(addprefix comps/,$(addsuffix .c,$(BRD_COMPS))) \
 COMP_HDRS    = $(addprefix $(GEN)/,$(addsuffix _comp.h,$(BRD_COMPS) $(SHARED_COMPS)))
 
 SRCS = src/main.c src/hw.c src/fdcan.c src/flash.c src/config.c src/syscalls.c src/cdc.c \
-       $(ROOT)/shared/hal.c $(ROOT)/shared/commands.c $(ROOT)/shared/vibdsp.c $(ROOT)/shared/vibaddr.c \
+       $(ROOT)/shared/hal.c $(ROOT)/shared/commands.c $(ROOT)/shared/vibdsp.c $(ROOT)/shared/vibaddr.c $(ROOT)/shared/vibbuf.c \
        $(ROOT)/lib/CMSIS/Device/ST/STM32G4xx/Source/system_stm32g4xx.c \
        $(COMP_SRCS) $(GEN)/hal_tbl.c $(GEN)/conf_templates.c
 ASRCS = $(ROOT)/lib/CMSIS/Device/ST/STM32G4xx/Source/gcc/startup_stm32g473xx.s

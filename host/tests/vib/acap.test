@@ -1,0 +1,71 @@
+# The head board's accelerometer capture (shared/comps/acap.c) on the
+# simulated IIS3DWB (vibsim), not vib: gravity and a running machine (0.05 g
+# noise, 0.5 g unbalance) trip nothing. Armed with a 5 g threshold at 3.3 kHz
+# (div 8: 8192 samples, 2.46 s, a quarter before the trigger), it waits; a
+# 20 g impact triggers it and latches crash within the step, then the
+# capture is done and acapdump gives 1024 lines. reset clears crash. Then a
+# trigger by the pin (LinuxCNC's command) at the full rate (div 1), with
+# the stamp (the SYNC counter) recorded at the trigger, 1000 samples long
+# (len): done 750 samples (28 ms) after the trigger.
+load vibsim
+load acap
+vibsim0.rt_prio = 1
+acap0.rt_prio = 2
+start
+vibsim0.rpm = 3000
+vibsim0.unb = 0.5
+vibsim0.noise = 0.05
+run 0.3
+acap0.crash
+acap0.state
+acap0.pre = 0.25
+acap0.trig_g = 5
+acaparm
+run 1.0
+acap0.state
+vibsim0.crash = 1
+step 1
+acap0.state
+acap0.crash
+acap0.shock
+run 2.0
+acap0.state
+acapdump
+acap0.reset = 1
+step 1
+acap0.crash
+acap0.div = 1
+acap0.len = 1000
+acap0.trig_g = 0
+acap0.stamp = 42
+acaparm
+run 0.2
+acap0.state
+acap0.trig = 1
+step 1
+acap0.state
+acap0.tstamp
+run 0.025
+acap0.state
+run 0.01
+acap0.state
+acapstat
+acap0.lost
+@expect acap0.crash[1] == 0
+@expect acap0.state[1] == 0
+@expect acap0.state[2] == 1
+@expect acap0.state[3] == 2
+@expect acap0.crash[2] == 1
+@expect acap0.shock > 15
+@expect acap0.state[4] == 3
+@expect acap0.crash[3] == 0
+@expect acap0.state[5] == 1
+@expect acap0.state[6] == 2
+@expect acap0.tstamp == 42
+@expect acap0.state[7] == 2
+@expect acap0.state[8] == 3
+@expect acap0.lost == 0
+@match ^scope begin nch=3 n=8192 dt=0.000299996 pre=2048$
+@match ^scope ch2 acap0.z_g min=
+@match ^scope end lines=1024$
+@match ^acap: done, 3 axes x 1000 samples, dt 3.7\d*e-05 s, crash 0

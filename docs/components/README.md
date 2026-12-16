@@ -2,13 +2,14 @@
 
 Every HAL component of the firmware, generated from its source by `tools/comp_docs.py` (`make -C host check` fails while a page is out of date). Describe a component in a comment before its pins and each pin in a comment after it; then run `tools/comp_docs.py`.
 
-115 components, 617 of 2161 pins described.
+116 components, 617 of 2180 pins described.
 
 ## F4 and F3 (shared)
 
 | component | pins described | summary |
 |---|---|---|
 | [ac](ac.md) | 0/3 |  |
+| [acap](acap.md) | 0/19 | acap: the accelerometer's capture scope and crash detector, at the sensor's own rate (brdmot's docs/brdhead_hw.md §9). For a board where ... |
 | [acim_ttc](acim_ttc.md) | 1/26 |  |
 | [acvf](acvf.md) | 36/40 | Sensorless V/f control for induction motors (conveyors, fans, pumps), with what an industrial inverter adds to plain V/f: - torque from ... |
 | [and](and.md) | 0/5 |  |

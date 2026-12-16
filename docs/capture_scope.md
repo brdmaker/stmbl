@@ -174,6 +174,7 @@ smart-serial console, under a second over USB.
 | `--capture FILE` | after the `-c` commands: arm, wait for `done`, dump, check, write CSV |
 | `--no-arm` | don't arm: wait for a capture armed elsewhere (unattended fault capture) |
 | `--capture-timeout SEC` | how long to wait for `done` (default 60) |
+| `--capture-comp NAME` | `scope` (default), or `acap`: the accelerometer capture (`shared/comps/acap.c`), same format, x y z in g |
 
 servoterm-cli checks every line's CRC and the line count, and fails
 otherwise. Its CSV has a header `t,<ch0 source>,...` and one row per sample.

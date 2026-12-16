@@ -33,6 +33,10 @@
  *                  --no-arm), wait for the capture (--capture-timeout SEC,
  *                  default 60), download it (scopedump: CRC per line), write
  *                  CSV: t (0 at the trigger) and a column per channel
+ *     --capture-comp NAME  the capture component: scope (default) or acap,
+ *                  the accelerometer capture (shared/comps/acap.c: x y z
+ *                  in g; its arm, state and dump are acaparm, acap0.state,
+ *                  acapdump)
  *     --update IMAGE  in-band firmware update (shared/comps/fwup.c, the drive
  *                  disabled): stage the application image (.bin) in the
  *                  drive's flash, line by line with a CRC each (resumes an
@@ -1007,28 +1011,34 @@ static unsigned crc16(const unsigned char *d, int n) {  // CRC-16/CCITT-FALSE, a
 
 // Arm (unless !arm), wait for the capture, download it (scopedump), check
 // it, write CSV: t (s, 0 at the trigger) and a column per channel.
-static int scope_capture(int fd, const char *path, int arm, double timeout) {
+static int scope_capture(int fd, const char *comp, const char *path, int arm, double timeout) {
   double end = now() + timeout;
-  if(arm && capture_cmd(fd, "scopearm", 0.3, "scope: armed", 5.0) < 0) {
+  char c_arm[40], c_armed[48], c_state[40], c_stateq[48], c_dump[40];
+  snprintf(c_arm, sizeof(c_arm), "%sarm", comp);
+  snprintf(c_armed, sizeof(c_armed), "%s: armed", comp);
+  snprintf(c_state, sizeof(c_state), "%s0.state", comp);
+  snprintf(c_stateq, sizeof(c_stateq), "%s0.state = ", comp);
+  snprintf(c_dump, sizeof(c_dump), "%sdump", comp);
+  if(arm && capture_cmd(fd, c_arm, 0.3, c_armed, 5.0) < 0) {
     return -1;
   }
   double st = -1;
   while(now() < end && !stop_req) {
-    if(capture_cmd(fd, "scope0.state", 0.3, "scope0.state = ", 5.0) < 0) {
+    if(capture_cmd(fd, c_state, 0.3, c_stateq, 5.0) < 0) {
       return -1;
     }
-    st = parse_pin_val(cap_buf, "scope0.state");
+    st = parse_pin_val(cap_buf, c_state);
     if(st == 3.0) {
       break;
     }
     usleep(200000);
   }
   if(st != 3.0) {
-    fprintf(stderr, "servoterm-cli: no capture within %g s (scope0.state %g)\n", timeout, st);
+    fprintf(stderr, "servoterm-cli: no capture within %g s (%s %g)\n", timeout, c_state, st);
     return -1;
   }
   double t0 = now();
-  if(capture_cmd(fd, "scopedump", 2.0, "scope end", end - now() > 30 ? end - now() : 30) < 0) {
+  if(capture_cmd(fd, c_dump, 2.0, "scope end", end - now() > 30 ? end - now() : 30) < 0) {
     return -1;
   }
   const char *b = cap_buf ? strstr(cap_buf, "scope begin") : NULL;
@@ -1312,7 +1322,7 @@ static void usage(void) {
           "                     [--dump FILE] [--load FILE [--no-backup]]\n"
           "                     [-C pin:gain,...] [--step N] [--log SEC]\n"
           "                     [--autotune [--autotune-comp COMP] [--autotune-timeout SEC]]\n"
-          "                     [--capture FILE [--no-arm] [--capture-timeout SEC]]\n"
+          "                     [--capture FILE [--capture-comp scope|acap] [--no-arm] [--capture-timeout SEC]]\n"
           "                     [--update IMAGE [--no-apply]] [--expect-name NAME] [--force-name]\n"
           "                     [--wizard [--session FILE] [--answers FILE] [--redo STEP]\n"
           "                      [--wizard-step STEP] [--out DIR] [--time-scale N] [-v]]\n"
@@ -1339,6 +1349,7 @@ int main(int argc, char **argv) {
   double autotune_timeout    = 120.0;
   const char *capture_path   = NULL;  // --capture: the capture scope's samples as CSV
   int capture_arm            = 1;
+  const char *capture_comp   = "scope";
   double capture_timeout     = 60.0;
   const char *update_path    = NULL;  // --update: in-band firmware update
   int update_apply           = 1;
@@ -1391,6 +1402,12 @@ int main(int argc, char **argv) {
       expect_name = argv[++i];
     } else if(strcmp(argv[i], "--no-apply") == 0) {
       update_apply = 0;
+    } else if(strcmp(argv[i], "--capture-comp") == 0 && i + 1 < argc) {
+      capture_comp = argv[++i];
+      if(strcmp(capture_comp, "scope") && strcmp(capture_comp, "acap")) {
+        fprintf(stderr, "servoterm-cli: --capture-comp: scope or acap\n");
+        return 2;
+      }
     } else if(strcmp(argv[i], "--no-arm") == 0) {
       capture_arm = 0;
     } else if(strcmp(argv[i], "--capture-timeout") == 0 && i + 1 < argc) {
@@ -1636,7 +1653,7 @@ int main(int argc, char **argv) {
   // The capture scope: after the -c commands, which set it up
   if(rc == 0 && capture_path) {
     pump(fd, 0.3);
-    rc = scope_capture(fd, capture_path, capture_arm, capture_timeout) < 0;
+    rc = scope_capture(fd, capture_comp, capture_path, capture_arm, capture_timeout) < 0;
   }
 
   if(rc == 0 && update_path) {

@@ -20,7 +20,7 @@ Needs only a C compiler. The user must be in the `dialout` group.
 ./servoterm-cli [-d DEV] [-s FILE] [-t SEC] [-w MS]
                 [--dump FILE] [--load FILE [--no-backup]]
                 [-C pin:gain,...] [--step N] [--log SEC]
-                [--capture FILE [--no-arm] [--capture-timeout SEC]]
+                [--capture FILE [--capture-comp scope|acap] [--no-arm] [--capture-timeout SEC]]
                 [--update IMAGE [--no-apply]] [--expect-name NAME] [--force-name]
                 [-c CMD]... [SCRIPT]
   -d DEV    serial device (default /dev/ttyACM0)
@@ -149,6 +149,10 @@ afterwards. That works over a slow link too: the smart-serial console
 (unless `--no-arm`), waits (`--capture-timeout`, default 60 s),
 downloads, checks the line CRCs and writes CSV: `t` (0 at the trigger) and
 a column per channel. See `../docs/capture_scope.md`.
+
+`--capture-comp acap` does the same for the accelerometer capture
+(`shared/comps/acap.c`, the pick-and-place head board): `acaparm`,
+`acap0.state`, `acapdump`; the CSV has x, y, z in g.
 
 ## Firmware update (`--update IMAGE`)
 

@@ -102,7 +102,7 @@ HAL_PIN(lost);     // FFT blocks dropped (nrt too slow), plus samples the buffer
 #define ENV_DEC 8      // the envelope is decimated by 8 (3.3 kHz)
 #define ENV_N 1024     // its FFT: 0.3 s, 3.3 Hz bins
 
-vibbuf_t vibbuf;
+// vibbuf itself: shared/vibbuf.c
 
 // Big buffers are static: one instance.
 static float blk[2][FFT_MAX];      // samples of fft_axis, double buffered (rt fills one)

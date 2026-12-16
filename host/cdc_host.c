@@ -19,6 +19,7 @@
 #include "sscon.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 
 static int mode = CDC_NONE;
 static _Atomic int connected = 0;
@@ -44,8 +45,18 @@ int cdc_tx(void *data, uint32_t len) {
     case CDC_STDIO:
       // stdout is unbuffered in serve mode, so text and scope frames stay in order
       return (int)fwrite(data, 1, len, stdout);
-    case CDC_FIFO:
+    case CDC_FIFO: {
+      // as the drive's _write (src/syscalls.c): wait up to 20 ms for the host
+      // to read, then drop; a long dump (acapdump, 83 kB) is more than the FIFO
+      for(int i = 0; connected && i < 100; i++) {
+        if(len > FIFO_SIZE || fifo_free(&to_host) >= len) {
+          break;
+        }
+        struct timespec ts = {0, 200000};
+        nanosleep(&ts, NULL);
+      }
       return connected ? fifo_put(&to_host, data, len) : 0;
+    }
   }
   return 0;
 }
