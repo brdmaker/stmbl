@@ -81,7 +81,7 @@ done
 # once and gave up ("Timeout trying to read config data"), and a lost
 # discovery reply looked like an empty channel (brdmot issue #1; 4 of 10
 # found before; the brdmaker/linuxcnc 2.9.10 hm2 retries both)
-echo "probes with a dropped request: found the drive $dok of $M (`grep -l 'read of addr' $T/probe-drop-*.log 2>/dev/null | wc -l` with a config read retried)"
+echo "probes with a dropped request: found the drive $dok of $M (`grep -l 'reply lost' $T/probe-drop-*.log 2>/dev/null | wc -l` with a config read retried)"
 echo "probes after a dropped request: the clean one found the drive $ok of $M"
 [ $ok = $M ] && [ $dok = $M ] || fail=1
 echo "logs: $T"

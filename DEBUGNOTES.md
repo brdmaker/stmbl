@@ -19,7 +19,7 @@ Entry format:
 ## 2026-12-17  hm2 probe: one lost reply failed the LinuxCNC start (brdmot issue #1)
 - Area:     brdmaker/linuxcnc 2.9.10 `src/hal/drivers/mesa-hostmot2/sserial.c`
   (hm2_sserial_get_bytes, the discovery in hm2_sserial_parse_md)
-- Status:   Fixed (aadd836a9c; upstream follow-up to issue 09 not yet offered)
+- Status:   Fixed (2.9.10 06f5fd0cb1, revised after review; master branch hm2-sserial-probe-retry 3d44272dc1; upstream draft brdmot docs/upstream/linuxcnc-hm2/10, not submitted)
 - Symptom:  a load with one dropped request (sserial0.test_drop) found the
   drive 4 of 10: "Timeout trying to read config data", or silently no remote.
 - Cause:    (1) a lost config-read reply leaves the channel's CS status at
@@ -29,10 +29,15 @@ Entry format:
   empty channel (cs 0001e188, user registers 0). A second discovery straight
   away was lost too (4 of 40): the drive holds the broken packet until its
   link times out (sserial0.timeout 100 frt ticks = 5 ms).
-- Fix:      a failed read restarts the channel and tries again (up to 4);
-  discovery runs again 25 ms later if a configured channel is empty, and a
-  channel either run found counts. 40 of 40 with a drop; clean loads +80 ms
-  with unused channels. Test: hwtest/timing/sserial_startfail.sh part 3 (the
+- Fix:      hm2_sserial_discover(): setup start as stopstart does, rerun while a
+  configured channel is empty (once) or a remote seen before is missing (<= 4
+  runs, 25 ms timed with rtapi_get_time before each restart); a failed read
+  restarts the port through it and tries again (up to 4). The first version
+  (aadd836a9c) had review-found faults: instance[myinst] (instances are
+  packed), restart with mode 0 of one channel only, a fallback to the first
+  run's registers (blank name, "No GTOC", 1 of 40), and rtapi_delay capped at
+  10 us (the "25 ms" was ~5). Master + fix: 100 of 100 with 1-3 drops, clean
+  10/10, ports run after it; clean loads +0.16 s with unused channels. Test: hwtest/timing/sserial_startfail.sh part 3 (the
   load with the drop must find the drive): 3 of 10 old module, 10 of 10 new.
 
 ## 2026-12-03  hm2's stbl `scale` parameter never reached the drive (two bugs, LinuxCNC and here)
