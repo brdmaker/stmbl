@@ -10,10 +10,12 @@
 #  2. M probes (hm2 loads) with a dropped request, each followed by a clean
 #     one: the clean one must find the drive (the drive kept garbage and its
 #     link "alive" for good, every probe after failed until a power cycle).
-#   hwtest/timing/sserial_startfail.sh [N [M]]    (20 5)
+#  3. the probe with the dropped request must find the drive too (hm2 gave up
+#     on one lost reply: brdmot issue #1; the 2.9.10 hm2 retries).
+#   hwtest/timing/sserial_startfail.sh [N [M]]    (20 10)
 # Nothing is enabled, no motor moves. LinuxCNC and halrun must not run.
 set -u
-N=${1:-20}; M=${2:-5}; P=hm2_7c81.0
+N=${1:-20}; M=${2:-10}; P=hm2_7c81.0
 HERE=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d /tmp/sserial-startfail.XXXX)
 CLI=$HERE/../../servoterm-cli/servoterm-cli
 setd() { $CLI -c "sserial0.test_drop = $1" >/dev/null 2>&1; }
@@ -67,13 +69,20 @@ sys.exit(1 if bad or runs < 2 else 0)
 PY
 echo "  hm2: $(grep -c "starting again" $T/run.log) start(s) retried, $(grep -c "after 3 tries" $T/run.log) gave up"
 printf 'loadrt hostmot2\nloadrt hm2_spix config=" sserial_port_0=00000000" spiclk_rate=25000 spiclk_rate_rd=25000\n' > $T/probe.hal
-ok=0
+ok=0; dok=0
 for k in $(seq $M); do
-  setd 1; timeout 60 halrun -f $T/probe.hal > $T/probe-drop-$k.log 2>&1; halrun -U >/dev/null 2>&1; setd 0; sleep 1
+  setd 1; sleep 1; timeout 60 halrun -f $T/probe.hal > $T/probe-drop-$k.log 2>&1; halrun -U >/dev/null 2>&1; setd 0; sleep 1
+  grep -q "Board $P.stbl" $T/probe-drop-$k.log && dok=$((dok + 1))
   timeout 60 halrun -f $T/probe.hal > $T/probe-$k.log 2>&1; halrun -U >/dev/null 2>&1
   grep -q "Board $P.stbl" $T/probe-$k.log && ok=$((ok + 1))
+  sleep 1
 done
+# 3. the probe with the dropped request itself: hm2 read the remote's config
+# once and gave up ("Timeout trying to read config data"), and a lost
+# discovery reply looked like an empty channel (brdmot issue #1; 4 of 10
+# found before; the brdmaker/linuxcnc 2.9.10 hm2 retries both)
+echo "probes with a dropped request: found the drive $dok of $M (`grep -l 'read of addr' $T/probe-drop-*.log 2>/dev/null | wc -l` with a config read retried)"
 echo "probes after a dropped request: the clean one found the drive $ok of $M"
-[ $ok = $M ] || fail=1
+[ $ok = $M ] && [ $dok = $M ] || fail=1
 echo "logs: $T"
 exit $fail

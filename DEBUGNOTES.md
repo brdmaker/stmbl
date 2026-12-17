@@ -16,6 +16,25 @@ Entry format:
 
 ---
 
+## 2026-12-17  hm2 probe: one lost reply failed the LinuxCNC start (brdmot issue #1)
+- Area:     brdmaker/linuxcnc 2.9.10 `src/hal/drivers/mesa-hostmot2/sserial.c`
+  (hm2_sserial_get_bytes, the discovery in hm2_sserial_parse_md)
+- Status:   Fixed (aadd836a9c; upstream follow-up to issue 09 not yet offered)
+- Symptom:  a load with one dropped request (sserial0.test_drop) found the
+  drive 4 of 10: "Timeout trying to read config data", or silently no remote.
+- Cause:    (1) a lost config-read reply leaves the channel's CS status at
+  0x20 "Communication error"; every later read waited for it to clear and
+  timed out. Re-running the read keeps it; stop (0x800) plus a setup start of
+  the channel clears it. (2) A lost discovery reply looks exactly like an
+  empty channel (cs 0001e188, user registers 0). A second discovery straight
+  away was lost too (4 of 40): the drive holds the broken packet until its
+  link times out (sserial0.timeout 100 frt ticks = 5 ms).
+- Fix:      a failed read restarts the channel and tries again (up to 4);
+  discovery runs again 25 ms later if a configured channel is empty, and a
+  channel either run found counts. 40 of 40 with a drop; clean loads +80 ms
+  with unused channels. Test: hwtest/timing/sserial_startfail.sh part 3 (the
+  load with the drop must find the drive): 3 of 10 old module, 10 of 10 new.
+
 ## 2026-12-03  hm2's stbl `scale` parameter never reached the drive (two bugs, LinuxCNC and here)
 - Area:     LinuxCNC hm2 sserial.c (brdmaker/linuxcnc 2.9.10); src/comps/sserial.c (LBP remote write)
 - Status:   Fixed
