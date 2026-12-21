@@ -866,6 +866,17 @@ uint8_t  usbd_cdc_SOF (void *pdev)
   static uint32_t FrameCount = 0;
   
   usb_sof_count++;
+  /* stmbl: nothing to send or heal unless configured. SOFs keep coming while
+     the host has deconfigured the device (or between a bus reset and the next
+     configuration): the heal took the transfer the deconfigure stopped for a
+     lost DataIn and sent it again, and new transfers were armed on the closed
+     endpoint, both into FIFO 1 (3-7 heals per 10 re-enumerations,
+     hwtest/timing/usb_reenum.py; DEBUGNOTES 2026-10-29). usbd_cdc_Init starts
+     the IN side afresh. */
+  if (((USB_OTG_CORE_HANDLE *)pdev)->dev.device_status != USB_OTG_CONFIGURED)
+  {
+    return USBD_OK;
+  }
   cdc_tx_heal(pdev);
   
   if (FrameCount++ == CDC_IN_FRAME_INTERVAL)

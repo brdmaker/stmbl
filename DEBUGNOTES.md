@@ -146,7 +146,8 @@ Entry format:
 
 ## 2026-12-08  make update: "fwend: no reply" once, at 100 %
 - Area:     servoterm-cli --update / the drive's fwend
-- Status:   Open
+- Status:   Note (not reproduced: 12 flashes in a row 2026-12-21, 6 make update
+  and 6 make ssburn, all fine; ~18 updates since; brdmot #3 closed)
 - Symptom:  the image staged (457 148 bytes, 100 %), then "fwend: no reply"; not
   applied, the drive came back on its old firmware (a watchdog reset, below). The drive's smart-serial receive was stuck at
   the time (entry above). The next make update went through.
@@ -1485,6 +1486,17 @@ Entry format:
   re-enumeration before it) is not explained by this: watch the next soaks
   with `usbdiag`'s core line.
   4 h soak hw-20261216-121759 on the fix (--usb-reenum-max 0): PASS, no stall.
+  2026-12-21: heals during re-enumerations (brdmot #4; the suite's "healed
+  35" on 12-16 was the count since boot, from usb_reenum.py before it): SOFs
+  reach the CDC class while the host has deconfigured the device, and the
+  heal took the transfer the deconfigure stopped for a lost DataIn and sent
+  it again, and new transfers were armed on the closed endpoint (3-7 heals
+  per 10 rounds). Fix: usbd_cdc_SOF does nothing but count unless
+  configured. Test: usb_reenum.py now fails on any heal during its rounds
+  (5 in 10 before, 0 in 30 after); the suite reports the port-close test's
+  own heals. Under id_mot (brdmot #2): 5 wizard runs on the SGMAH at
+  10000 rad/s^2, no stall, no reconnect, no heal (the 10-29 stall was the
+  SEW bench, not tested again).
 
 ## 2026-10-29  Wizard: a lost deleteconf doubled the config; messages broke acks
 - Area:    `servoterm-cli/setup/su_conf.c` (`su_conf_write`)

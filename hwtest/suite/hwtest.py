@@ -490,6 +490,15 @@ def t_usb_stall(ctx):
     # stuck after 350 rounds before the fix).
     import random
     import serial
+
+    def healed():
+        rc, out = ctx.cli(ctx.a.usb, "-c", "about")
+        m = re.search(r"usb tx stalls healed: (\d+)", out)
+        need(m, "about has no healed count: %s" % out[-300:])
+        return int(m.group(1))
+    # the count is since boot: only this test's heals (2026-12-16 reported 35,
+    # all from usb_reenum.py's re-enumerations before it)
+    h0 = healed()
     rng = random.Random(1)
     for i in range(1000):
         s = serial.Serial(ctx.a.usb, 115200, timeout=0.01)
@@ -499,11 +508,9 @@ def t_usb_stall(ctx):
         s.close()
         if i % 50 == 49:
             need(usb_answers(ctx.a.usb), "console stopped sending after %d rounds" % (i + 1))
-    rc, out = ctx.cli(ctx.a.usb, "-c", "about")
-    m = re.search(r"usb tx stalls healed: (\d+)", out)
-    need(m, "about has no healed count: %s" % out[-300:])
-    ctx.m("usb_tx_healed", int(m.group(1)))
-    return "healed %s" % m.group(1)
+    h = healed() - h0
+    ctx.m("usb_tx_healed", h)
+    return "healed %d in this test (%d since boot)" % (h, h + h0)
 
 
 def dfu_present():

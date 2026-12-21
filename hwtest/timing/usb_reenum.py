@@ -3,7 +3,8 @@
 0, 5 or 30 s (the drive keeps writing; the ring fills and a transfer stays
 armed), then nothing, a deconfigure/configure (sysfs authorized 0/1) or a
 real port reset (USBDEVFS_RESET), then open the port and ask `about`.
-A console that doesn't answer, and not 3 s later either, fails.
+A console that doesn't answer, and not 3 s later either, fails; so does a
+USB heal during the rounds (the drive's `about` count).
 
 Before the fix (DEBUGNOTES 2026-10-29 "USB console stops sending", update
 2026-12-16) the second round already left it dead for good: ST's driver
@@ -61,6 +62,33 @@ def ask(t=3.0):
     return b"STMBL v" in b
 
 
+def healed():
+    """The drive's USB heal count (`about`), or None."""
+    import re
+    for _ in range(3):
+        for _ in range(40):
+            try:
+                s = serial.Serial(P, 115200, timeout=0.1)
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            return None
+        s.write(b"\n")
+        time.sleep(0.2)
+        s.read(100000)
+        s.write(b"about\n")
+        b, t0 = b"", time.time()
+        while time.time() - t0 < 3 and b"healed:" not in b:
+            b += s.read(4096)
+        b += s.read(4096)
+        s.close()
+        m = re.search(rb"usb tx stalls healed: (\d+)", b)
+        if m:
+            return int(m.group(1))
+    return None
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 30
     random.seed(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -68,6 +96,7 @@ def main():
         print("not ok - the console doesn't answer at the start")
         return 2
     late = 0
+    h0 = healed()
     for k in range(1, n + 1):
         closed = random.choice([0, 5, 30])
         how = random.choice(["none", "deconfigure", "deconfigure", "port reset"])
@@ -92,7 +121,15 @@ def main():
         if not ok:
             return 1
     print("# %d rounds, %d answered only on the second try" % (n, late))
-    return 0
+    # no heal during it either: the heal took a deconfigured device's stopped
+    # transfer for a lost one and sent it again, 3-7 times in 10 rounds
+    # (2026-12-21; fixed: the CDC SOF handler waits for the configuration)
+    h1 = healed()
+    if h0 is None or h1 is None:
+        print("not ok - no heal count from `about`")
+        return 1
+    print("%s - USB heals during the rounds: %d" % ("ok" if h1 == h0 else "not ok", h1 - h0))
+    return 0 if h1 == h0 else 1
 
 
 if __name__ == "__main__":
