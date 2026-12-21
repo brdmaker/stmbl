@@ -254,6 +254,7 @@ class Run:
         self.config_checks = [0, 0]  # ok, bad
         self.console_checks = [0, 0]
         self.recoveries = 0
+        self.nonfinite = 0
         self.fb_prev = {}    # comp: the last counter reading
         self.fb_totals = {}  # comp: {counter: sum of the intervals}
 
@@ -292,6 +293,7 @@ class Run:
         lines.append("| Console long-line checks | %d ok, %d bad |" % tuple(self.console_checks))
         lines.append("| Fault recoveries | %d |" % self.recoveries)
         lines.append("| USB console stalls (re-enumerated) | %d |" % sum(1 for e in self.events if e[1] == "usb_reenum"))
+        lines.append("| Non-finite readings | %d |" % self.nonfinite)
         for comp, tot in sorted(self.fb_totals.items()):
             good, errs = FB_COUNTERS[comp]
             n_err = sum(tot[k] for k in errs)
@@ -387,6 +389,7 @@ def health_check(run, con, cycle):
         pins = pin_values(con.command("fault0.state") + con.command("fault0.fault") +
                           con.command("hv0.dc_volt") + con.command("hv0.hv_temp") +
                           con.command("iit0.temp") + con.command("pid0.pos_error") +
+                          con.command("pid0.vel_error") +
                           # the encoder monitor, if loaded (link encmon): "not found" otherwise
                           con.command("encmon0.max_ratio") + con.command("encmon0.max_timer"))
         fb = {}
@@ -399,6 +402,18 @@ def health_check(run, con, cycle):
         run.event("console_no_answer", str(e))
         return False
     run.health_n += 1
+    # a non-finite reading: real, or garbled on the way? Read it again at once
+    # (one pid0.vel_error = -inf in a soak, DEBUGNOTES 2026-11-09, brdmot #7)
+    for name, v in list(pins.items()):
+        if v != v or v in (float("inf"), float("-inf")):
+            try:
+                again = [pin_values(con.command(name)).get(name) for _ in range(3)]
+            except ConsoleError:
+                again = ["no answer"]
+            run.nonfinite += 1
+            run.event("nonfinite", "%s = %r; read again: %s" % (name, v, again), failure=False)
+            if all(isinstance(x, float) and x == x and abs(x) != float("inf") for x in again):
+                pins.pop(name)  # garbled once: the next reads are fine
     text = "\n".join(hal)
     m = re.search(r"HAL state:\s*(\w+)", text)
     hal_state = m.group(1) if m else "?"
@@ -427,6 +442,8 @@ def health_check(run, con, cycle):
             run.baseline["rt_start_max_us"] = max(run.baseline.get("rt_start_max_us", 0.0), rt_max)
             rt_max = None  # the start-up's: not the running worst case
     run.stat("rt_max_us", rt_max)
+    if pins.get("pid0.vel_error") is not None:
+        run.stat("vel_error_abs", abs(pins["pid0.vel_error"]))
     run.stat("dc_volt", dc)
     run.stat("hv_temp", hvt)
     run.stat("mot_temp", mt)

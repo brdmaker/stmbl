@@ -659,7 +659,7 @@ Entry format:
 
 ## 2026-11-18  idjf (torque probe) scatters on the SGMAH: friction barely determined
 - Area:    `shared/comps/idjf.c`, the wizard's mechanical step
-- Status:  Open
+- Status:  Open (scatter and failures fixed by repeating it; its friction still biased low)
 - Symptom: The same motor, 8 probes: j 1.22e-4 .. 2.06e-4 (id_mot fits 1.0e-4),
   friction -0.0016 .. 0.015 Nm (id_mot: 0.026 .. 0.042). In one wizard run:
   j 2.06e-4, friction -0.0016. One probe ended with error 2 (travel over
@@ -685,6 +685,16 @@ Entry format:
   torque is 0.06 rad of 0.4-2. Not kept. Next: account for that lag, or end a
   pulse at a speed limit.
 
+- Update 2026-12-21 (brdmot #8): 5 wizard runs, one probe each: probe j
+  1.24..1.62e-4, friction 1e-5..0.010 Nm (id_mot 0.036..0.040), 1 failed
+  (error 2), and that run's id_mot started blind: following error 2.2 rad
+  (0.5 otherwise). id_mot's own j 9.49..9.91e-5. Fix: the wizard probes up to
+  3 times (each from where the last left the shaft) and takes the median of
+  those that worked; blind only if none did. 3 runs: 9 of 9 probes, probe j
+  1.40..1.48e-4, id_mot j 9.53..9.84e-5, following error 0.58..0.60. Wizard
+  simulator (make -C host wizard): 727/727, known limits unchanged. The
+  probe's j stays ~50 % high and its friction ~0 (static vs running friction
+  at its low speeds?): seeds only, id_mot corrects both.
 ## 2026-11-18  Wizard --redo electrical: id_pmsm ran with the current feedforward, HV overcurrent
 - Area:    `servoterm-cli/setup/su_steps.c` (su_build_config)
 - Status:  Fixed
@@ -881,7 +891,7 @@ Entry format:
 
 ## 2026-11-16  hwtest/phasing: once the HAL session did not come up after a drive reset
 - Area:    `hwtest/phasing/phasing.py` (hal_start), hostmot2 after a drive reset
-- Status:  Open
+- Status:  Workaround (not reproduced; logged and retried since 2026-12-21)
 - Symptom: Phasing suite on the Delta ECMA, drive 207D35A05631 (firmware
   5e477625): 1 case of 36 failed "HAL session did not come up". halcmd
   never saw the hm2 pos_fb pin within 20 s after the drive's reset. The
@@ -892,6 +902,12 @@ Entry format:
 - Fix:     Open: log halrun's output into the run directory, and retry the
   start once before failing the case.
 
+- Update 2026-12-21 (brdmot #7): not reproduced in 40 drive resets + HAL
+  starts on the SGMAH drive (each up in 0.6 s; ~/bench-issues/phasing-
+  halstart-2026-12-21). Likely hm2's probe losing a reply after the reset (no
+  remote, no pins), fixed in the 2.9.10 hm2 2026-12-17 (brdmot #1). phasing.py
+  now keeps halrun's output per case (halrun-NNN.log) and tries a start once
+  more before the case fails.
 ## 2026-11-10  id_mot: a step of up to pi rad at enable (fb_switch aligned to the wrong command)
 - Area:    `conf/template/id_mot.txt`, `shared/comps/fb_switch.c`
 - Status:  Fixed (id_mot); Open (id_pid?)
@@ -1113,7 +1129,7 @@ Entry format:
 
 ## 2026-11-09  One `pid0.vel_error = -inf` read in a soak (garbled, or real?)
 - Area:    `shared/comps/pid.c`, the USB console
-- Status:  Open
+- Status:  Open (watching: the soak now checks it, 2026-12-21)
 - Symptom: Verification soak (hwtest/soak/runs/fanuc-desk-20261109-151226),
   betaiS on fanuc_tw: one sample of 3350 read `pid0.vel_error = -inf`
   (121.6 s, just after a stop at -6 rad, dc 208 V); the rest at most 3.4
@@ -1123,6 +1139,10 @@ Entry format:
 - Fix:     Open: watch for it (scope or a min/max pin on pid0.vel_error) over
   a longer soak before trusting it either way.
 
+- Update 2026-12-21 (brdmot #7): the soak reads pid0.vel_error every health
+  check and, on any non-finite reading, reads that pin 3 more times at once
+  (event `nonfinite`, counted in the summary): real if it stays, garbled if
+  not. Test: hwtest/soak/test_nonfinite.py (a fake console).
 ## 2026-11-09  hv_update on a v207 HV board: no code difference found; long bootloader ops?
 - Area:    `src/comps/hv.c` (hv_update), `f3_boot/src/main.c`
 - Status:  Fixed (2026-11-19, the F4 side alone, on drive 207D35A05631)

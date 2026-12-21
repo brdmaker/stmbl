@@ -120,18 +120,28 @@ class Suite:
         return os.path.exists(self.a.usb)
 
     def hal_start(self):
-        self.hal_stop()
-        # phasing.hal with the bench's SPI driver (hwtest/burnin/stmbl.ini)
-        hal = os.path.join(self.dir, "phasing.hal")
-        open(hal, "w").write(open(HAL_FILE).read().replace("loadrt hm2_rpspi\n", hm2_driver.loadrt() + "\n"))
-        self.hal = subprocess.Popen(["halrun", "-f", hal], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
-        end = time.time() + 20
-        while time.time() < end:
-            if subprocess.run(["halcmd", "getp", self.a.prefix + "pos_fb"], capture_output=True).returncode == 0:
-                time.sleep(1.0)
-                return True
-            time.sleep(0.3)
+        # Once, 11-16, the session never came up (no pos_fb in 20 s; halrun's
+        # output went nowhere; brdmot #7). Probably hm2's probe losing a reply
+        # (the remote silently missing, fixed in the 2.9.10 hm2 12-17, brdmot
+        # #1). Its output now goes to the run directory, and a start that
+        # doesn't come up is tried once more before the case fails.
+        for attempt in (1, 2):
+            self.hal_stop()
+            # phasing.hal with the bench's SPI driver (hwtest/burnin/stmbl.ini)
+            hal = os.path.join(self.dir, "phasing.hal")
+            open(hal, "w").write(open(HAL_FILE).read().replace("loadrt hm2_rpspi\n", hm2_driver.loadrt() + "\n"))
+            self.hal_n = getattr(self, "hal_n", 0) + 1
+            log = open(os.path.join(self.dir, "halrun-%03d.log" % self.hal_n), "w")
+            self.hal = subprocess.Popen(["halrun", "-f", hal], stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+            log.close()
+            end = time.time() + 20
+            while time.time() < end:
+                if subprocess.run(["halcmd", "getp", self.a.prefix + "pos_fb"], capture_output=True).returncode == 0:
+                    time.sleep(1.0)
+                    return True
+                time.sleep(0.3)
+            self.note("HAL session not up in 20 s (try %d, halrun-%03d.log)" % (attempt, self.hal_n))
         return False
 
     def hal_stop(self):

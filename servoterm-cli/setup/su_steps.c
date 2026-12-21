@@ -1031,6 +1031,20 @@ static su_result_t step_enccheck(su_wizard_t *w) {
   return SU_OK;
 }
 
+#define SU_PROBES 3
+
+// the median of n values (n >= 1; sorts them)
+static double median_of(double *v, int n) {
+  for(int a = 1; a < n; a++) {
+    for(int b = a; b > 0 && v[b - 1] > v[b]; b--) {
+      double t = v[b];
+      v[b]     = v[b - 1];
+      v[b - 1] = t;
+    }
+  }
+  return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
 // idjf (conf/template/id_jf.txt): friction, offset and inertia in torque
 // mode, the encoder only watching. 0 ok, -1 failed (*why set).
 static int probe_jf(su_wizard_t *w, double max_t, double travel, double *j, double *f, double *o, int *why) {
@@ -1079,13 +1093,38 @@ static su_result_t step_mechanical(su_wizard_t *w) {
   // fed forward: started blind (a small inertia, no friction) the loops are
   // soft against friction and lost the track (DEBUGNOTES 2026-11-16). The
   // torque probe measures both first.
+  // One probe sees the torque at the position the shaft happens to stand at:
+  // on the SGMAH, where cogging is about as large as the friction, j came out
+  // 1.2..2.1e-4 (id_mot 1e-4), and 1 run in 5 failed (error 2: over the
+  // travel), so id_mot started blind (following error 2.2 rad instead of
+  // 0.5; DEBUGNOTES 2026-11-18, brdmot #8). Up to SU_PROBES probes, each
+  // starting where the last left the shaft, and the median of those that
+  // worked; blind only if none did.
   double pj = 0.0, pf = 0.0, po = 0.0;
-  int why = 0;
-  int probed = probe_jf(w, 0.3 * lim.max_force, fmin(travel, 6.0), &pj, &pf, &po, &why) == 0;
+  int why = 0, ok_n = 0;
+  double js[SU_PROBES], fs[SU_PROBES], os_[SU_PROBES];
+  for(int k = 0; k < SU_PROBES; k++) {
+    double j1, f1, o1;
+    int why1 = 0;
+    if(probe_jf(w, 0.3 * lim.max_force, fmin(travel, 6.0), &j1, &f1, &o1, &why1) == 0) {
+      js[ok_n] = j1;
+      fs[ok_n] = f1;
+      os_[ok_n] = o1;
+      ok_n++;
+    } else {
+      why = why1;
+    }
+  }
+  int probed = ok_n > 0;
   if(probed) {
-    say(w, SU_MSG_INFO, "Torque probe: j about %.3g kg m^2, friction %.3g Nm, offset %.3g Nm.", pj, pf, po);
+    pj = median_of(js, ok_n);
+    pf = median_of(fs, ok_n);
+    po = median_of(os_, ok_n);
+    say(w, SU_MSG_INFO, "Torque probe (median of %d of %d): j about %.3g kg m^2, friction %.3g Nm, offset %.3g Nm.",
+        ok_n, SU_PROBES, pj, pf, po);
   } else {
-    say(w, SU_MSG_WARN, "The torque probe found nothing usable (error %d): id_mot starts blind.", why);
+    say(w, SU_MSG_WARN, "The torque probe found nothing usable in %d tries (error %d): id_mot starts blind.",
+        SU_PROBES, why);
   }
   su_set_num(w->st, "mech.probe_j", probed ? pj : 0.0);
   su_set_num(w->st, "mech.probe_f", probed ? pf : 0.0);
