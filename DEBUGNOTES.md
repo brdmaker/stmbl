@@ -16,6 +16,20 @@ Entry format:
 
 ---
 
+## 2026-12-22  Code review of the drive: findings filed as brdmot issues #9, #21-#34
+- Area:     shared/comps, src/comps, stm32f303, linuxcnc/stmblcan
+- Status:   Open
+- Symptom:  15 issues, each with how it was checked (simulator, the drive's code run on the PC, or read). The ones
+            that matter for safety: a NaN command reaches the HV board (#9); a silent smartabs / dmm encoder reads
+            as good (#21); encf takes a long low pulse as a frame (#22); a stray byte blocks sserial reply_mode 1
+            with the drive enabled (#24); the F3's current-offset fault is cleared at once (#25); stmblcan's pins
+            look healthy on a dead bus (#27); can keeps an old enable (#28); aborted align phasing (#29); ramp's
+            en = 0 (#30).
+- Cause:    in each issue. None tried on hardware.
+- Fix:      none yet; each with its own test and entry here. Clean: ASan/UBSan over tests/*.test, ebrake, bus, vib
+            and abs; and about 36 failure scenarios on the burn-in axis (jams, brown-outs, link flaps, encoder
+            dropouts, enable chatter), not yet in the suite.
+
 ## 2026-12-17  hm2 probe: one lost reply failed the LinuxCNC start (brdmot issue #1)
 - Area:     brdmaker/linuxcnc 2.9.10 `src/hal/drivers/mesa-hostmot2/sserial.c`
   (hm2_sserial_get_bytes, the discovery in hm2_sserial_parse_md)
