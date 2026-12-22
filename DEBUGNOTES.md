@@ -1129,7 +1129,7 @@ Entry format:
 
 ## 2026-11-09  One `pid0.vel_error = -inf` read in a soak (garbled, or real?)
 - Area:    `shared/comps/pid.c`, the USB console
-- Status:  Open (watching: the soak now checks it, 2026-12-21)
+- Status:  Note (not reproduced; the soak checks for it since 2026-12-21; brdmot #7 closed)
 - Symptom: Verification soak (hwtest/soak/runs/fanuc-desk-20261109-151226),
   betaiS on fanuc_tw: one sample of 3350 read `pid0.vel_error = -inf`
   (121.6 s, just after a stop at -6 rad, dc 208 V); the rest at most 3.4
@@ -1143,6 +1143,10 @@ Entry format:
   check and, on any non-finite reading, reads that pin 3 more times at once
   (event `nonfinite`, counted in the summary): real if it stays, garbled if
   not. Test: hwtest/soak/test_nonfinite.py (a fake console).
+  Two soaks with it on the SGMAH, hw-20261221-164847 (3.62 h) and
+  hw-20261222-101941 (4.01 h): PASS, 0 non-finite in 691 cycles (about one
+  reading a cycle), |vel_error| <= 0.049 rad/s. Weak evidence: the one -inf
+  was 1 in 3350 samples, on another drive and motor (betaiS, fanuc_tw).
 ## 2026-11-09  hv_update on a v207 HV board: no code difference found; long bootloader ops?
 - Area:    `src/comps/hv.c` (hv_update), `f3_boot/src/main.c`
 - Status:  Fixed (2026-11-19, the F4 side alone, on drive 207D35A05631)
